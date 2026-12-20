@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { temporaryRoot } from "./temporary.ts";
 import {
   chromium,
   type BrowserContext,
@@ -207,7 +208,7 @@ export async function browseGallery<T>(
       // Save a private copy before the browser closes. If local validation fails
       // the user keeps the purchased archive and need not pay a second time.
       const d = await receiveArchive(browser, page, ref);
-      const dir = resolve(options.output || "downloads");
+      const dir = resolve(options.output ?? temporaryRoot());
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const scratch = await mkdtemp(join(dir, "gallery-" + ref.gid + "-"));
       const file = join(scratch, "archive.zip");

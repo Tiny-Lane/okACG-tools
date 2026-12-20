@@ -257,6 +257,10 @@ test("gallery archive -> unchanged CBZ -> exact volume via CLI -> duplicate skip
             cwd: home,
             env: {
               ...process.env,
+              TMP: home,
+              TEMP: home,
+              TMPDIR: home,
+              OKACG_WORKSPACE: undefined,
               HOME: home,
               USERPROFILE: home,
               OKACG_URL: site,
@@ -269,7 +273,7 @@ test("gallery archive -> unchanged CBZ -> exact volume via CLI -> duplicate skip
   const prepared = await run("prepare", ex.page, ...options);
   assert.equal(prepared.sha256, sha256);
   assert.deepEqual(
-    await readFile(join(home, prepared.dir, prepared.artifact)),
+    await readFile(join(prepared.dir, prepared.artifact)),
     bytes,
   );
   const args = [
@@ -282,9 +286,23 @@ test("gallery archive -> unchanged CBZ -> exact volume via CLI -> duplicate skip
     "2",
     "--submit",
   ];
-  assert.equal((await run(...args)).status, "approved");
+  assert.equal(prepared.temporary, true);
+  assert.ok(prepared.dir.startsWith(tmpdir()));
+  const posted = await run(...args);
+  assert.equal(posted.status, "approved");
+  assert.equal(posted.cleaned, true);
+  await assert.rejects(readFile(join(prepared.dir, prepared.artifact)), {
+    code: "ENOENT",
+  });
+  assert.deepEqual(await readFile(file), bytes);
   assert.deepEqual(received, bytes);
-  assert.equal((await run(...args)).skipped, true);
+  const again = await run("prepare", ex.page, ...options);
+  const duplicate = await run("run", again.dir, ...args.slice(2));
+  assert.equal(duplicate.skipped, true);
+  assert.equal(duplicate.cleaned, true);
+  await assert.rejects(readFile(join(again.dir, "original.json")), {
+    code: "ENOENT",
+  });
   assert.equal(
     (await run("run", ex.page, w, r, ...options, "--volume", "2", "--submit"))
       .skipped,

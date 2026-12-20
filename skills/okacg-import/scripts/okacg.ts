@@ -3,6 +3,8 @@ import { lstat, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { galleryLink, inspectGallery, prepareGallery } from "./gallery.ts";
+import { bindTemporary, cleanTemporary, cleanCancelled } from "./temporary.ts";
+import { outputRoot } from "./workspace.ts";
 import { match } from "./catalog.ts";
 import { client } from "./client.ts";
 import { inspect, download, digest, preparedPath } from "./source.ts";
@@ -97,6 +99,8 @@ function options(start: number) {
       origin: { type: "string", multiple: true },
       "local-root": { type: "string" },
       output: { type: "string" },
+      workspace: { type: "string" },
+      temporary: { type: "boolean" },
       prepared: { type: "boolean" },
       submit: { type: "boolean" },
       medium: { type: "string" },
@@ -118,7 +122,11 @@ function options(start: number) {
     throw Error("仅 run 支持投稿和关联");
   if (
     values.prepared &&
-    (values.origin || values["local-root"] || values.output)
+    (values.origin ||
+      values["local-root"] ||
+      values.output !== undefined ||
+      values.workspace !== undefined ||
+      values.temporary)
   )
     throw Error("已整理的原档无需指定来源");
   const ref = values.prepared ? undefined : galleryLink(arg(0));
@@ -134,13 +142,15 @@ function options(start: number) {
     (!ref && Object.values(gallery).some((v) => v !== undefined))
   )
     throw Error("画廊与普通清单的来源参数不能混用");
+  const root =
+    values.prepared || cmd === "inspect" ? undefined : outputRoot(values);
   return {
     ref,
-    gallery: { ...gallery, output: values.output },
+    gallery: { ...gallery, output: root },
     selection,
     publish: values.submit === true,
     prepared: values.prepared,
-    root: values.output,
+    root,
     policy: { origins: values.origin, localRoot: values["local-root"] },
   };
 }
@@ -150,25 +160,51 @@ async function run() {
   const { root, policy, publish, prepared, selection, ref, gallery } =
     options(3);
   if (prepared) return submit(arg(0), workId, releaseId, selection, publish);
+  // A previous upload can finish remotely just before the CLI loses its
+  // connection. Only remove a copy bound to that exact completed task.
+  async function skip(work: SourceWork, existing: Upload[]) {
+    let cleaned = false;
+    if (publish && root === undefined) {
+      for (const row of existing) {
+        const dir = preparedPath(work);
+        if (
+          await cleanTemporary(dir, site + "/" + row.id).catch((e) => {
+            console.error("临时文件清理失败", dir, e.message);
+            return false;
+          })
+        ) {
+          cleaned = true;
+          break;
+        }
+      }
+    }
+    return {
+      skipped: true,
+      reason: "existing",
+      existing,
+      site,
+      workId,
+      releaseId,
+      ...selection,
+      cleaned,
+    };
+  }
   if (ref) {
     // Check the account and destination before opening a potentially paid download.
+    const gallerySource: SourceWork = {
+      id: "gallery-" + ref.gid,
+      title: "gallery",
+      mediaType: "manga",
+      page: ref.page,
+    };
     const pre = await target(
-      { id: "gallery-" + ref.gid, title: "gallery", mediaType: "manga" },
+      gallerySource,
       "manga",
       workId,
       releaseId,
       selection,
     );
-    if (pre.existing.length)
-      return {
-        skipped: true,
-        reason: "existing",
-        existing: pre.existing,
-        site,
-        workId,
-        releaseId,
-        ...selection,
-      };
+    if (pre.existing.length) return skip(gallerySource, pre.existing);
     if (pre.unfinished.length)
       throw Error("该目标有未完成的投稿，请先核对并用 --prepared 续传");
     const preparedGallery = await prepareGallery(ref, gallery);
@@ -177,15 +213,7 @@ async function run() {
   const { work, items } = await inspect(arg(0));
   const pre = await target(work, work.mediaType, workId, releaseId, selection);
   if (pre.existing.length && !pre.unfinished.length)
-    return {
-      skipped: true,
-      reason: "existing",
-      existing: pre.existing,
-      site,
-      workId,
-      releaseId,
-      ...selection,
-    };
+    return skip(work, pre.existing);
   // Re-running the original command may reuse only a verified archive that
   // already started uploading to this exact account and destination.
   const dir = preparedPath(work, root);
@@ -233,7 +261,39 @@ async function run() {
   console.error("原档已保存", local.dir);
   return submit(local.dir, workId, releaseId, selection, publish);
 }
+// Cleanup must run after the upload file handle closes on Windows. A failed
+// cleanup must not turn a successful publication into a second submission.
 async function submit(
+  dir: string,
+  workId: string,
+  releaseId: string,
+  selection: Destination,
+  publish: boolean,
+  resumeHash?: string,
+) {
+  const result = await submitPrepared(
+    dir,
+    workId,
+    releaseId,
+    selection,
+    publish,
+    resumeHash,
+  );
+  if (!publish) return result;
+  try {
+    if (await cleanTemporary(dir))
+      return { ...result, dir: undefined, cleaned: true };
+  } catch (error) {
+    console.error(
+      "投稿结果已确认，临时文件清理失败",
+      dir,
+      (error as Error).message,
+    );
+  }
+  return result;
+}
+
+async function submitPrepared(
   dir: string,
   workId: string,
   releaseId: string,
@@ -347,6 +407,7 @@ async function submit(
     }
     const done = validateSession(init, st.size, plan.sha256);
     assetId = init.assetId;
+    await bindTemporary(dir, site, assetId);
     const { partSize, totalParts } = init;
     let reusedParts = 0;
     // Finish in order. A failed part must never finalize an incomplete ZIP.
@@ -380,6 +441,7 @@ async function submit(
       (f: { role: string }) => f.role === "audio",
     );
     if (
+      !["approved", "pending"].includes(asset.status) ||
       asset.id !== assetId ||
       asset.releaseId !== releaseId ||
       asset.workId !== workId ||
@@ -497,12 +559,21 @@ async function main() {
       const assetId = id(0);
       const result = await api("uploads/" + assetId, undefined, "DELETE");
       if (!result.ok) throw Error("取消未确认，请核对未完成投稿");
-      return { site, assetId, cancelled: true };
+      const cleaned = await cleanCancelled(site, assetId).catch((e) => {
+        console.error("已取消投稿，临时文件清理失败", e.message);
+        return false;
+      });
+      return { site, assetId, cancelled: true, cleaned };
+    }
+    case "clean": {
+      if (args.length !== 1 || !(await cleanTemporary(arg(0))))
+        throw Error("仅可清理本工具创建的临时原档目录");
+      return { cleaned: true };
     }
     case "run":
       return run();
     case "help":
-      return "inspect INPUT | prepare INPUT [--output DIR] [--origin HTTPS]... [--local-root DIR] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--output DIR] [--origin HTTPS]... [--local-root DIR] [--submit]";
+      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
     default:
       throw Error("未知命令。编目请使用 metafusion-curator，投稿命令见 help。");
   }

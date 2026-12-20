@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -97,11 +97,29 @@ test("standalone agent can prepare an offline book without a catalog URL or cred
       files: [{ path: "book.txt", local: "book.txt" }],
     }),
   );
-  const p = spawnSync(
-    process.execPath,
-    [cli, "prepare", "job.json", "--local-root", root],
-    { cwd: root, encoding: "utf8" },
-  );
+  const temp = await mkdtemp(join(root, "test-temp-"));
+  const invoke = (...args: string[]) =>
+    spawnSync(process.execPath, [cli, ...args], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        TMPDIR: temp,
+        TMP: temp,
+        TEMP: temp,
+        OKACG_WORKSPACE: undefined,
+      },
+    });
+  const p = invoke("prepare", "job.json", "--local-root", root);
   assert.equal(p.status, 0, p.stderr);
-  assert.equal(JSON.parse(p.stdout).size, 6);
+  const { dir, size, temporary, artifact } = JSON.parse(p.stdout);
+  assert.equal(size, 6);
+  assert.equal(temporary, true);
+  assert.ok(dir.startsWith(temp));
+  await assert.rejects(readdir(join(root, "downloads")), { code: "ENOENT" });
+  await writeFile(join(dir, artifact), "edited by user");
+  const changed = invoke("clean", dir);
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /有改动/);
+  assert.ok((await readdir(dir)).includes(artifact));
 });

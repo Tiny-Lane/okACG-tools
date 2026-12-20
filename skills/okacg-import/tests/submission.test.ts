@@ -5,7 +5,14 @@ import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  rm,
+  writeFile,
+  readdir,
+  readFile,
+  rmdir,
+} from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   candidates,
@@ -150,6 +157,7 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   let created = false,
     complete = 0,
     cancelled = 0,
+    failPart = 2,
     racing = 0;
   const api = createServer(async (req, res) => {
     const data: Buffer[] = [];
@@ -200,7 +208,7 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
     if (path?.startsWith(prefix + "/part/")) {
       const partNumber = Number(path.slice(-1));
       puts.push(partNumber);
-      if (puts.length === 2) return send({ error: "interrupted" }, 503);
+      if (puts.length === failPart) return send({ error: "interrupted" }, 503);
       const part = {
         partNumber,
         size: body.length,
@@ -237,6 +245,10 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
           cwd: home,
           env: {
             ...process.env,
+            TMP: home,
+            TEMP: home,
+            TMPDIR: home,
+            OKACG_WORKSPACE: undefined,
             HOME: home,
             USERPROFILE: home,
             OKACG_URL: site,
@@ -272,7 +284,18 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   await assert.rejects(invoke(...args), /interrupted/);
   assert.equal(complete, 0);
   assert.deepEqual((await invoke("status", assetId)).completedParts, [1]);
+  const interrupted = await invoke(...args.slice(0, -1));
+  assert.ok(interrupted.dir.startsWith(tmpdir()));
+  assert.deepEqual(
+    await readFile(join(interrupted.dir, "original.txt")),
+    source,
+  );
   const result = await invoke(...args);
+  assert.equal(result.cleaned, true);
+  assert.equal(result.dir, undefined);
+  await assert.rejects(readdir(interrupted.dir), { code: "ENOENT" });
+  await assert.rejects(readdir(join(home, "downloads")), { code: "ENOENT" });
+  assert.deepEqual(await readFile(join(home, "book.txt")), source);
   assert.equal(result.reusedParts, 1);
   assert.equal(result.status, "pending");
   assert.deepEqual(puts, [1, 2, 2]);
@@ -280,9 +303,20 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   assert.equal(complete, 1);
   row.status = "uploading";
   racing = 409;
+  // Explicit output is reusable across retries and is never owner-cleaned.
+  const saved = await invoke(
+    "prepare",
+    "source.json",
+    "--local-root",
+    home,
+    "--output",
+    join(home, "library"),
+  );
+  assert.equal(saved.temporary, false);
+  await assert.rejects(invoke("clean", saved.dir), /仅可清理/);
   const retry = [
     "run",
-    result.dir,
+    saved.dir,
     workId,
     releaseId,
     "--volume",
@@ -296,8 +330,26 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   assert.equal((await invoke(...retry, "--submit")).skipped, true);
   assert.deepEqual(puts, [1, 2, 2]);
   row.status = "uploading";
+  // Cancel also disposes of a previously interrupted, tracked temporary upload.
+  session.parts = [];
+  failPart = puts.length + 2;
+  await assert.rejects(invoke(...args), /interrupted/);
+  assert.deepEqual(
+    await readFile(join(interrupted.dir, "original.txt")),
+    source,
+  );
   await assert.rejects(invoke("cancel", assetId), /--confirm/);
   assert.equal(cancelled, 0);
-  assert.equal((await invoke("cancel", assetId, "--confirm")).cancelled, true);
+  const stopped = await invoke("cancel", assetId, "--confirm");
+  assert.equal(stopped.cancelled, true);
+  assert.equal(stopped.cleaned, true);
+  await assert.rejects(readdir(interrupted.dir), { code: "ENOENT" });
   assert.equal(cancelled, 1);
+  assert.deepEqual(await readFile(join(saved.dir, "original.txt")), source);
+  const temp = await invoke("prepare", "source.json", "--local-root", home);
+  await writeFile(join(temp.dir, "notes.txt"), "keep");
+  assert.equal((await invoke("clean", temp.dir)).cleaned, true);
+  assert.deepEqual(await readdir(temp.dir), ["notes.txt"]);
+  await rm(join(temp.dir, "notes.txt"));
+  await rmdir(temp.dir);
 });

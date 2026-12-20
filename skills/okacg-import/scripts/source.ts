@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import yazl from "yazl";
+import { markTemporary, temporaryRoot } from "./temporary.ts";
 import {
   assertWork,
   checkFiles,
@@ -73,7 +74,7 @@ async function* original(item: SourceFile, signal: AbortSignal) {
 }
 
 // The stable output path allows an interrupted upload to find its own verified copy.
-export function preparedPath(work: SourceWork, root = "downloads") {
+export function preparedPath(work: SourceWork, root = temporaryRoot()) {
   const folder =
     createHash("sha256")
       .update(work.page ?? "local")
@@ -87,7 +88,7 @@ export function preparedPath(work: SourceWork, root = "downloads") {
 export async function download(
   work: SourceWork,
   files: SourceFile[],
-  root = "downloads",
+  root?: string,
   policy: InputPolicy = {},
 ) {
   assertWork(work);
@@ -102,10 +103,12 @@ export async function download(
     } else if (!allowed.has(web(item.url!).origin))
       throw Error("请核对来源并传入 --origin " + web(item.url!).origin);
   }
-  await mkdir(root, { recursive: true });
+  if (root !== undefined) await mkdir(root, { recursive: true });
   const dir = preparedPath(work, root);
   await mkdir(dir, { mode: 0o700 });
   const target = join(dir, artifact);
+  let renamed = false;
+  let wroteMeta = false;
   const temp = target + ".part";
   const abort = new AbortController();
   const output = createWriteStream(temp, { flags: "wx", mode: 0o600 });
@@ -160,12 +163,16 @@ export async function download(
     };
     if (!meta.artifact.size) throw Error("空文件");
     await rename(temp, target);
+    renamed = true;
     await writeFile(join(dir, "original.json"), JSON.stringify(meta, null, 2), {
       flag: "wx",
       mode: 0o600,
     });
+    wroteMeta = true;
+    if (root === undefined) await markTemporary(dir, artifact);
     return {
       dir,
+      temporary: root === undefined,
       mediaType: type,
       artifact,
       fileName,
@@ -176,6 +183,10 @@ export async function download(
     abort.abort();
     output.destroy();
     await rm(temp, { force: true });
+    if (renamed) {
+      await rm(target, { force: true });
+      if (wroteMeta) await rm(join(dir, "original.json"), { force: true });
+    }
     await rmdir(dir).catch(() => {});
     throw err;
   }
