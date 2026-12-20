@@ -4,11 +4,17 @@ import { inspectAsmr } from "./asmr.ts";
 
 export const media = {
   audio: [".zip"],
+  voice: [".zip"],
   manga: [".zip", ".cbz", ".epub", ".pdf"],
   novel: [".txt", ".md", ".markdown", ".epub", ".pdf"],
   video: [".mp4", ".m4v", ".webm"],
 } as const;
 export type Media = keyof typeof media;
+// Both catalog categories use the same original ZIP and audio upload scope.
+export function isAudioMedia(type: Media) {
+  return type === "audio" || type === "voice";
+}
+
 export type SourceWork = {
   id: string;
   title: string;
@@ -139,7 +145,7 @@ export function layout(work: SourceWork, items: Pick<SourceFile, "path">[]) {
   const ext = extname(items[0].path).toLowerCase();
   const single =
     items.length === 1 && (media[type] as readonly string[]).includes(ext);
-  if (!single && type !== "audio" && type !== "manga")
+  if (!single && !isAudioMedia(type) && type !== "manga")
     throw Error("此类型要求单份受支持的原档");
   if (
     !single &&
@@ -149,10 +155,10 @@ export function layout(work: SourceWork, items: Pick<SourceFile, "path">[]) {
     throw Error("漫画文件列表缺少图片");
   if (
     !single &&
-    type === "audio" &&
+    isAudioMedia(type) &&
     !items.some((x) => /\.(wav|mp3|flac|ogg|opus|aac|webm|m4a)$/i.test(x.path))
   )
-    throw Error("音声文件列表缺少音轨");
+    throw Error("音频文件列表缺少音轨");
   return {
     single,
     type,

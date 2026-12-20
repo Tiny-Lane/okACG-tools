@@ -107,7 +107,7 @@ export async function inspectAsmr(input: string) {
       throw Error("未知的原档服务 " + url.hostname);
   }
   return {
-    work: { ...work, mediaType: "audio" as const, catalogNumber: source_id },
+    work: { ...work, mediaType: "voice" as const, catalogNumber: source_id },
     items,
   };
 }

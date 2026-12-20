@@ -1,6 +1,6 @@
 ---
 name: okacg-import
-description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai 画廊链接、其他站点清单或本地原档整理音声、漫画、小说和视频，核准发行版与卷、章、碟或曲目，查重、续传、取消未完成投稿并投稿到 okACG。涉及 MetaFusion 编目时转交官方技能。
+description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai 画廊链接、其他站点清单或本地原档整理声音作品、音乐、漫画、小说和视频，核准发行版与卷、章、碟或曲目，查重、续传、取消未完成投稿并投稿到 okACG。涉及 MetaFusion 编目时转交官方技能。
 ---
 
 # okACG 自动投稿
@@ -20,13 +20,13 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai 画廊链
 - 清单包含 work 与 files。work 必须有 id（稳定短标识）、title、mediaType。远程来源另填 page（不含凭据、查询串、片段的 HTTPS 作品页）。纯本地来源可以省略 page，勿虚构网址。每项文件须有 path，并且在 url 和 local 中二选一。local 只用相对路径。可补充 size、sha256。核实 work 的 nsfw、catalogNumber 和 release，未知分级从严。清单只描述来源，不能决定授权、发布、目标站点和 MF ID。
 - 运行 `inspect INPUT`。保留目录、不同音质、音轨及附件，勿把多个码率当成不同曲目。漫画按卷、视频按各自发行版核对，小说保留原始 EPUB、PDF 或文本。所有远程下载（包括 RJ）按 inspect 返回的实际域名逐一核对后传 `--origin https://cdn.example`，多个域名重复传入。本地文件须指定独立、可信的 `--local-root DIR`。不使用含凭据的链接作为来源页，不将授权地址、文件或临时清单提交到版本库。
 
-示例清单，路径以 / 分隔。单文件保留原格式，多文件音声或漫画自动打包。每个投稿目标单独生成清单，同书不同卷或不同碟分别指定唯一 work.id 或独立的 --output 目录。音声预制 ZIP 中的音轨须为 Store。
+示例清单，路径以 / 分隔。单文件保留原格式，多文件音频或漫画自动打包。每个投稿目标单独生成清单，同书不同卷或不同碟分别指定唯一 work.id 或独立的 --output 目录。音频预制 ZIP 中的音轨须为 Store。
 
 ```json
 {"work":{"id":"book-42","title":"示例作品","mediaType":"novel","nsfw":false},"files":[{"path":"第一卷.epub","local":"第一卷.epub"}]}
 ```
 
-使用 `prepare INPUT [--output DIR] [--origin URL]... [--local-root DIR]` 仅下载。对远程文件填入 work.page，将 local 换为 url，下载源与本地根目录由命令单独指定。id 为 1 到 100 位字母、数字、点、下划线或连字符，以字母数字开头。mediaType 取 audio、manga、novel、video。
+使用 `prepare INPUT [--output DIR] [--origin URL]... [--local-root DIR]` 仅下载。对远程文件填入 work.page，将 local 换为 url，下载源与本地根目录由命令单独指定。id 为 1 到 100 位字母、数字、点、下划线或连字符，以字母数字开头。mediaType 取 voice、audio、manga、novel、video。ASMR.ONE 默认投到声音作品（voice）。本地和其他来源按作品内容与 MF 作品形态核对，音声作品（audio_drama）、广播剧（radio_drama）用 voice，音乐专辑、原声带、EP 和单曲用 audio。两类都可按载体和音轨关联。
 
 ### E-Hentai 与 ExHentai 画廊
 
@@ -51,7 +51,7 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai 画廊链
 
 ## 3. 核对 okACG 授权与关联
 
-- `auth` 检查本站设备授权，非音声加 `--media`。若 next 包含 connect，追加 `--connect` 运行同一命令。把设备页和短码交给用户本人核对并保持进程运行。不要代点同意。授权账号不符或站点关闭投稿时停止写入。用户要求撤销时执行 `logout`。
+- `auth` 检查本站设备授权，漫画、小说和视频加 `--media`。若 next 包含 connect，追加 `--connect` 运行同一命令。把设备页和短码交给用户本人核对并保持进程运行。不要代点同意。授权账号不符或站点关闭投稿时停止写入。用户要求撤销时执行 `logout`。
 - 运行 `bindings WORK_ID [RELEASE_ID]` 在 okACG 复核 work.id 和 releases。指定 RELEASE_ID 读取该版载体，若 mediumsDeferred 为 true 需带上发行版 ID 重新查询。曲目使用 `tracks MEDIUM_ID`。核对正式 UUID、品番、卷次和上下级关系，不按排名或文件顺序猜测。与 MF 不符时返回第 2 步复核。
 - 根据用户指定的投稿范围选择下表参数。每次计划、投稿和重试都传入同一组参数。没有正式章节或单曲 ID 时不得猜测或擅自改投整版。
 

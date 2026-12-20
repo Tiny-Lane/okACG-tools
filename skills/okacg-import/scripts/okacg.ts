@@ -9,6 +9,7 @@ import { inspect, download, digest, preparedPath } from "./source.ts";
 
 import {
   assertWork,
+  isAudioMedia,
   layout,
   safePath,
   web,
@@ -61,7 +62,7 @@ async function target(
 ) {
   const user = await api("me");
   if (!user.canUpload) throw Error("站点未开放此账号投稿");
-  if (type !== "audio" && !user.scope.split(" ").includes("upload.media"))
+  if (!isAudioMedia(type) && !user.scope.split(" ").includes("upload.media"))
     throw Error("请申请多媒体投稿权限");
   const { work, releases, units } = await bindings(workId, releaseId);
   const release = releases.find((r: { id: string }) => r.id === releaseId);
@@ -384,7 +385,7 @@ async function submit(
       asset.workId !== workId ||
       asset.mediaType !== type ||
       !sameSelection(selection, asset) ||
-      (type === "audio" && !tracks.length)
+      (isAudioMedia(type) && !tracks.length)
     )
       throw Error("请人工复核上传结果");
     return {
@@ -394,7 +395,7 @@ async function submit(
       ...selection,
       status: asset.status,
       mediaType: type,
-      tracks: type === "audio" ? tracks.length : undefined,
+      tracks: isAudioMedia(type) ? tracks.length : undefined,
       url: site + "/item/" + assetId,
       workId,
       releaseId,

@@ -4,15 +4,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdtemp, readFile, rm, readdir } from "node:fs/promises";
 import { flatten, workNumber, download, digest } from "../scripts/source.ts";
+import { inspectAsmr } from "../scripts/asmr.ts";
 import { client } from "../scripts/client.ts";
 
 const work = {
   id: "RJ000123",
   title: "Synthetic",
   page: "https://asmr.one/work/RJ000123",
-  mediaType: "audio" as const,
+  mediaType: "voice" as const,
 };
 const url = "https://raw.kiko-play-niptan.one/audio?private=secret";
+test("ASMR.ONE maps to voice while source file roles remain audio", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input: string) =>
+    Response.json(
+      input.includes("/work/")
+        ? { id: 123, source_id: work.id, title: work.title }
+        : [{ type: "audio", title: "01.wav", size: 4, mediaDownloadUrl: url }],
+    ),
+  );
+  const source = await inspectAsmr(work.page);
+  assert.equal(source.work.mediaType, "voice");
+  assert.equal(source.items[0].path, "01.wav");
+});
 test("IDs, untrusted paths, duplicate members and insecure origins", () => {
   assert.equal(workNumber("https://asmr.one/work/RJ000123"), 123);
   assert.throws(() => workNumber("https://example.org/work/123"));

@@ -120,6 +120,7 @@ test("reject wrong digest and malformed files", async (t) => {
   for (const [mediaType, path] of [
     ["novel", "1.epub"],
     ["audio", "1.zip"],
+    ["voice", "1.zip"],
     ["video", "1.mp4"],
     ["manga", "1.cbz"],
   ] as const) {

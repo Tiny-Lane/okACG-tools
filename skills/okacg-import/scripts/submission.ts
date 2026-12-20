@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Media } from "./manifest.ts";
+import { isAudioMedia, type Media } from "./manifest.ts";
 
 // The local agent chooses the destination. A source manifest cannot change it.
 type DestinationOptions = {
@@ -82,8 +82,8 @@ export async function verifySelection(
   const medium = mediums.find((m) => m.id === target.mediumId);
   if (target.mediumId && !medium) throw Error("载体不属于所选发行版");
   if (!target.unitId) return { medium };
-  if (target.unitKind === "track" && type !== "audio")
-    throw Error("只有音声可以指定单曲");
+  if (target.unitKind === "track" && !isAudioMedia(type))
+    throw Error("只有音乐和声音作品可以指定音轨");
   const choices =
     target.unitKind === "track" ? await tracks(medium!.id) : units;
   const unit = choices.find((u) => u.id === target.unitId);
