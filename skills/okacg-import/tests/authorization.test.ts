@@ -1,0 +1,107 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { client } from "../scripts/client.ts";
+
+const origin = "https://upload.example";
+const cli = resolve(import.meta.dirname, "../scripts/okacg.ts");
+test("device login requests only submission scopes, checks the account and revokes locally", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "okacg-auth-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prompts = t.mock.method(console, "error", () => {});
+  const scope = "meta.read upload upload.media";
+  let polls = 0;
+  const calls: string[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: string, init: RequestInit) => {
+      const u = new URL(input);
+      assert.equal(u.origin, origin);
+      assert.equal(init.redirect, "error");
+      const path = u.pathname;
+      calls.push(path);
+      const form = init.body as URLSearchParams;
+      switch (path) {
+        case "/api/v1/oauth/device":
+          assert.equal(form.get("scope"), scope);
+          return Response.json({
+            verification_uri: origin + "/device",
+            device_code: "private-fixture",
+            user_code: "DEMO-CODE",
+            interval: 0,
+            expires_in: 60,
+          });
+        case "/api/v1/oauth/token":
+          if (!polls++)
+            return Response.json(
+              { error: "authorization_pending" },
+              { status: 400 },
+            );
+          return Response.json({
+            access_token: "test-grant",
+            scope,
+            expires_in: 7200,
+          });
+        case "/api/v1/tools/me":
+          assert.equal(
+            new Headers(init.headers).get("authorization"),
+            "Bearer test-grant",
+          );
+          return Response.json({ scope, canUpload: true });
+        case "/api/v1/oauth/revoke":
+          assert.equal(form.get("token"), "test-grant");
+          return Response.json({});
+        default:
+          throw Error("Unexpected request " + path);
+      }
+    },
+  );
+  // Use a disposable home even on platforms where os.homedir() is cached.
+  const auth = client(origin, root);
+  assert.equal((await auth.status()).ready, false);
+  await auth.login(true);
+  assert.equal((await auth.status(true)).ready, true);
+  await auth.logout();
+  assert.equal((await auth.status()).ready, false);
+  assert.equal(calls.length, 5);
+  const output = JSON.stringify(prompts.mock.calls.map((c) => c.arguments));
+  assert.match(output, /DEMO-CODE/);
+  assert.doesNotMatch(output, /private-fixture|test-grant/);
+});
+
+test("catalog writes and edit grants are not commands", () => {
+  for (const args of [
+    ["edit", "work", "example.json", "--apply"],
+    ["auth", "--edit"],
+  ]) {
+    const p = spawnSync(process.execPath, [cli, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, OKACG_URL: "http://127.0.0.1:1" },
+    });
+    assert.equal(p.status, 1);
+    assert.match(p.stderr, /metafusion-curator|--edit/);
+  }
+});
+test("standalone agent can prepare an offline book without a catalog URL or credentials", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "okacg-local-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "book.txt"), "原档");
+  await writeFile(
+    join(root, "job.json"),
+    JSON.stringify({
+      work: { id: "local", mediaType: "novel", title: "Book" },
+      files: [{ path: "book.txt", local: "book.txt" }],
+    }),
+  );
+  const p = spawnSync(
+    process.execPath,
+    [cli, "prepare", "job.json", "--local-root", root],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.equal(p.status, 0, p.stderr);
+  assert.equal(JSON.parse(p.stdout).size, 6);
+});

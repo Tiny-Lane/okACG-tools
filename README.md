@@ -20,20 +20,18 @@
 
 ## 第一次使用
 
-需要支持 Skill 的 Agent 和 **Python 3.11 或更新版本**。工具只用 Python 标准库。使用 Codex 时，可以直接把下面这句话发给它。
+使用支持 Skill 的 Agent 和 **Node.js 24 或更新版本**。可以把这段话直接发给 Codex。
 
-> 请从 https://github.com/Tiny-Lane/okACG-tools 安装 okacg-import Skill，检查我的 Python 环境，带我完成授权。先不要修改条目或上传文件。
+> 请从 https://github.com/Tiny-Lane/okACG-tools 安装 okacg-import 和运行依赖，再从 https://github.com/MoeClub-Open/metafusion-skills 安装配套的编目、命名和关系查询技能。检查环境，带我完成投稿授权。先不要修改条目或上传文件。
 
-安装后打开新会话，输入 `$okacg-import` 和你的需求。首次使用 Python 版需要重新授权。之前下载过的作品可以直接把原档交给 Agent 重新整理。
+装好后，告诉 Agent 要处理的作品和允许的操作即可。也可以用 `$okacg-import` 指定投稿技能。
 
-### 账号授权
+### 两个账号分别授权
 
-默认使用 [okACG 测试站](https://test.okacg.cc/)。如需其他兼容站点，请先告诉 Agent 目标地址。
+- **投稿到 okACG** 时，Agent 会给你设备短码。请在[设备授权页](https://test.okacg.cc/device)自行输入，核对账号和权限后确认。短码有效 10 分钟，授权有效 2 小时，可在[工具授权](https://test.okacg.cc/settings?tab=tools)撤销。默认使用 [okACG 测试站](https://test.okacg.cc/)，其他实例请先告诉 Agent 地址。
+- **查资料或补全条目** 由 [MetaFusion 官方技能](https://github.com/MoeClub-Open/metafusion-skills)处理。可以用已连接的 MetaFusion MCP，或让 Agent 引导你在本机配置官方技能。编辑时由你单独向 MetaFusion 授权。已有明确的作品和发行版时，投稿只需 okACG 授权。
 
-- **登录 okACG**。Agent 会给你设备短码。请在[设备授权页](https://test.okacg.cc/device)自行输入，核对账号和申请的权限后确认。短码有效 10 分钟，登录授权有效 2 小时。
-- **允许编辑 MetaFusion**。需要自动补全条目时，在 [MetaFusion 开发者中心](https://findverse.cc/developer?tab=keys) 创建具有 `catalog.entity.edit` 权限的个人令牌，直接填到 [okACG 的 MetaFusion 设置](https://test.okacg.cc/settings?tab=meta)。你也可以只授权投稿，使用已存在的条目。
-
-请勿将密码或令牌粘贴到聊天中。随时可以让 Agent 检查授权，或在站点设置中撤销设备授权。
+请勿把密码或令牌发到聊天里。okACG 不接收或保存你的 MetaFusion 个人令牌。若新条目需要审核，Agent 会给出审核链接，等合入后再核对发行版并继续投稿。
 
 ## 哪些内容可以投稿？
 
