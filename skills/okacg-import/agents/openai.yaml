@@ -1,0 +1,4 @@
+interface:
+  display_name: "okACG 原档投稿"
+  short_description: "下载音声原档，核实 MetaFusion 发行版并授权投稿到 okACG"
+  default_prompt: "请用 $okacg-import 核对指定音声作品的 MetaFusion 关联，保留原档并生成 okACG 投稿计划。"

@@ -1,0 +1,8 @@
+node_modules/
+downloads/
+*.part
+*.log
+.env*
+manifest.json
+mapping.json
+*.token

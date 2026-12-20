@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtemp, readFile, rm, readdir } from "node:fs/promises";
+import { flatten, workNumber, download, digest } from "../src/source.ts";
+import { client } from "../src/client.ts";
+
+const work = { id: 123, title: "Synthetic", source_id: "RJ000123" };
+const url = "https://raw.kiko-play-niptan.one/audio?private=secret";
+test("IDs, untrusted paths, duplicate members and insecure origins", () => {
+  assert.equal(workNumber("https://asmr.one/work/RJ000123"), 123);
+  assert.throws(() => workNumber("https://example.org/work/123"));
+  assert.throws(() => client("http://example.org"));
+  const item = {
+    type: "audio",
+    title: "a.wav",
+    size: 4,
+    mediaDownloadUrl: url,
+  };
+  for (const title of ["..", "a/b", "C:bad", "a\\b", ""])
+    assert.throws(() => flatten([{ ...item, title }]));
+  assert.throws(() => flatten([item, item]));
+  assert.throws(() => flatten([{ ...item, mediaDownloadUrl: undefined }]));
+});
+test("preserve original bytes, variants and attachments, omit download URLs", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "original-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const data = Buffer.from([255, 0, 2, 3]);
+  const get = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(data),
+  );
+  const items = ["原档/01.wav", "MP3/01.mp3", "封面.png"].map((path) => ({
+    path,
+    size: data.length,
+    url,
+  }));
+  const { dir, sha256 } = await download(work, items, root);
+  assert.equal(get.mock.calls.length, 3);
+  const file = join(dir, "original.zip");
+  assert.equal(await digest(file), sha256);
+  const zip = await readFile(file);
+  for (const entry of items) {
+    const i = zip.indexOf(Buffer.from(entry.path)) - 30;
+    assert.equal(zip.readUInt32LE(i), 0x04034b50);
+    assert.equal(zip.readUInt16LE(i + 8), 0);
+    const start = i + 30 + zip.readUInt16LE(i + 26) + zip.readUInt16LE(i + 28);
+    assert.deepEqual(zip.subarray(start, start + 4), data);
+  }
+  assert.ok(
+    !(await readFile(join(dir, "manifest.json"), "utf8")).includes("secret"),
+  );
+  await assert.rejects(download(work, items, root));
+});
+test("a truncated source cannot produce a finished ZIP", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "partial-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => new Response("x"));
+  await assert.rejects(
+    download(work, [{ path: "01.wav", size: 4, url }], root),
+  );
+  assert.deepEqual(await readdir(root), []);
+});
