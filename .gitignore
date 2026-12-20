@@ -1,13 +1,14 @@
-node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
 downloads/
 *.part
 *.log
 .env*
-manifest.json
-mapping.json
-*.token
+original.json
 # Agent input documents can contain short-lived URLs.
+*.job.json
 source.json
-*.source.json
 data.json
 jobs/
