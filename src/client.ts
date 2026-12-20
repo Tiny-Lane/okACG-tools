@@ -45,8 +45,11 @@ export function client(
     if (response.error) throw Error(response.error);
     await rm(key);
   }
-  async function login(edit: boolean) {
-    const scope = "meta.read upload" + (edit ? " meta.write" : "");
+  async function login(edit: boolean, media = false) {
+    const scope =
+      "meta.read upload" +
+      (media ? " upload.media" : "") +
+      (edit ? " meta.write" : "");
     const d = await oauth("device", { scope });
     if (
       d.error ||
@@ -110,5 +113,41 @@ export function client(
       );
     return data;
   }
-  return { api, login, logout };
+  async function doctor() {
+    const site = url.origin;
+    const local = await readFile(key, "utf8").catch(
+      (e: NodeJS.ErrnoException) => {
+        if (e.code === "ENOENT") return "";
+        throw e;
+      },
+    );
+    if (!local)
+      return { site, okacg: "login_required", ready: false, next: ["setup"] };
+    try {
+      const status = await api("authorization");
+      const next: string[] = [];
+      if (
+        !status.scope.split(" ").includes("upload.media") ||
+        status.metaEdit === "scope_required"
+      )
+        next.push("setup");
+      if (status.metaEdit === "unavailable")
+        next.push("check_metafusion_service");
+      else if (!["ready", "scope_required"].includes(status.metaEdit))
+        next.push(site + "/settings?tab=meta");
+      if (!status.canUpload) next.push("uploads_disabled");
+      return {
+        site,
+        okacg: "authorized",
+        ...status,
+        ready: next.length === 0,
+        next,
+      };
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith("401 "))
+        return { site, okacg: "expired", ready: false, next: ["setup"] };
+      throw e;
+    }
+  }
+  return { api, login, logout, doctor, site: url.origin };
 }

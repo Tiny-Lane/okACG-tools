@@ -6,3 +6,8 @@ downloads/
 manifest.json
 mapping.json
 *.token
+# Agent input documents can contain short-lived URLs.
+source.json
+*.source.json
+data.json
+jobs/
