@@ -1,4 +1,4 @@
 interface:
   display_name: "okACG 自动投稿"
-  short_description: "整理多来源原档，由 MetaFusion 官方技能编目，核对版本后投稿"
-  default_prompt: "请用 $okacg-import 整理指定原档，需要编目时使用 MetaFusion 官方技能，核准发行版并按我的授权范围投稿。"
+  short_description: "整理 ASMR.ONE、E-Hentai、ExHentai 与本地原档，核准 MetaFusion 版本后投稿"
+  default_prompt: "请用 $okacg-import 核对来源、下载与投稿权限，通过 MetaFusion 官方技能查重，按授权补全或创建条目。正式合入后按正确版本投稿，来源站登录和费用由我确认。"

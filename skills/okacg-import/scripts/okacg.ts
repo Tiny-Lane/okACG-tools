@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { lstat, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { galleryLink, inspectGallery, prepareGallery } from "./gallery.ts";
+import { match } from "./catalog.ts";
 import { client } from "./client.ts";
-import { inspect, download, digest } from "./source.ts";
+import { inspect, download, digest, preparedPath } from "./source.ts";
 
 import {
   assertWork,
@@ -13,18 +15,34 @@ import {
   type SourceWork,
   type Media,
 } from "./manifest.ts";
+import {
+  candidates,
+  confirmed,
+  destination,
+  entityId,
+  sameSelection,
+  validateSession,
+  verifySelection,
+  type Destination,
+  type Upload,
+} from "./submission.ts";
 const { api, login, logout, status, site } = client();
 const [cmd, ...args] = process.argv.slice(2);
 function arg(n: number) {
   if (!args[n]) throw Error("参数不足，请查看 help");
   return args[n];
 }
-function id(n: number) {
-  const value = arg(n);
-  if (!/^[a-f0-9-]{8,64}$/i.test(value)) throw Error("无效的 MF ID");
-  return value;
-}
-const bindings = (work: string) => api("meta/works/" + work + "/bindings");
+const id = (n: number) => entityId(arg(n));
+const bindings = (work: string, release?: string) =>
+  api(
+    "meta/works/" +
+      work +
+      "/bindings" +
+      (release ? "?releaseId=" + release : ""),
+  );
+const tracks = (medium: string) => api("meta/mediums/" + medium + "/tracks");
+const uploads = async (work: string): Promise<Upload[]> =>
+  (await api("uploads?workId=" + work)).items;
 // Keep catalog matching separate from publication. A title match never chooses a release.
 function catalogKey(value: string) {
   return value
@@ -38,12 +56,14 @@ async function target(
   type: Media,
   workId: string,
   releaseId: string,
+  selection: Destination,
+  sha256?: string,
 ) {
   const user = await api("me");
   if (!user.canUpload) throw Error("站点未开放此账号投稿");
   if (type !== "audio" && !user.scope.split(" ").includes("upload.media"))
     throw Error("请申请多媒体投稿权限");
-  const { work, releases } = await bindings(workId);
+  const { work, releases, units } = await bindings(workId, releaseId);
   const release = releases.find((r: { id: string }) => r.id === releaseId);
   if (work.id !== workId || !release)
     throw Error("请确认合并后的作品及其发行版");
@@ -51,15 +71,22 @@ async function target(
   const provided = source.catalogNumber;
   if (catalog && provided && catalogKey(catalog) !== catalogKey(provided))
     throw Error("发行品番与原档不一致");
-  const { items } = await api("uploads?workId=" + workId);
-  const existing = items.filter(
-    (i: { releaseId: string; status: string; mediaType: string }) =>
-      i.releaseId === releaseId &&
-      i.mediaType === type &&
-      !["failed", "rejected"].includes(i.status),
+  const selected = await verifySelection(
+    selection,
+    type,
+    release.mediums || [],
+    units || [],
+    async (medium) => (await tracks(medium)).items,
   );
-
-  return { user, work, release, catalog, provided, existing };
+  return {
+    user,
+    work,
+    release,
+    catalog,
+    provided,
+    ...selected,
+    ...candidates(await uploads(workId), releaseId, type, selection, sha256),
+  };
 }
 // The local agent supplies grants, destination IDs and publication intent separately.
 function options(start: number) {
@@ -71,16 +98,45 @@ function options(start: number) {
       output: { type: "string" },
       prepared: { type: "boolean" },
       submit: { type: "boolean" },
+      medium: { type: "string" },
+      volume: { type: "string" },
+      unit: { type: "string" },
+      track: { type: "string" },
+      browser: { type: "boolean" },
+      "keep-login": { type: "boolean" },
+      archive: { type: "string" },
+      title: { type: "string" },
+      pages: { type: "string" },
     },
   });
-  if (cmd !== "run" && (values.submit || values.prepared))
-    throw Error("仅 run 支持投稿");
+  const selection = destination(values);
+  if (
+    cmd !== "run" &&
+    (values.submit || values.prepared || Object.keys(selection).length)
+  )
+    throw Error("仅 run 支持投稿和关联");
   if (
     values.prepared &&
     (values.origin || values["local-root"] || values.output)
   )
     throw Error("已整理的原档无需指定来源");
+  const ref = values.prepared ? undefined : galleryLink(arg(0));
+  const gallery = {
+    browser: values.browser,
+    keepLogin: values["keep-login"],
+    archive: values.archive,
+    title: values.title,
+    pages: values.pages,
+  };
+  if (
+    (ref && (values.origin || values["local-root"])) ||
+    (!ref && Object.values(gallery).some((v) => v !== undefined))
+  )
+    throw Error("画廊与普通清单的来源参数不能混用");
   return {
+    ref,
+    gallery: { ...gallery, output: values.output },
+    selection,
     publish: values.submit === true,
     prepared: values.prepared,
     root: values.output,
@@ -90,11 +146,36 @@ function options(start: number) {
 async function run() {
   const workId = id(1),
     releaseId = id(2);
-  const { root, policy, publish, prepared } = options(3);
-  if (prepared) return submit(arg(0), workId, releaseId, publish);
+  const { root, policy, publish, prepared, selection, ref, gallery } =
+    options(3);
+  if (prepared) return submit(arg(0), workId, releaseId, selection, publish);
+  if (ref) {
+    // Check the account and destination before opening a potentially paid download.
+    const pre = await target(
+      { id: "gallery-" + ref.gid, title: "gallery", mediaType: "manga" },
+      "manga",
+      workId,
+      releaseId,
+      selection,
+    );
+    if (pre.existing.length)
+      return {
+        skipped: true,
+        reason: "existing",
+        existing: pre.existing,
+        site,
+        workId,
+        releaseId,
+        ...selection,
+      };
+    if (pre.unfinished.length)
+      throw Error("该目标有未完成的投稿，请先核对并用 --prepared 续传");
+    const preparedGallery = await prepareGallery(ref, gallery);
+    return submit(preparedGallery.dir, workId, releaseId, selection, publish);
+  }
   const { work, items } = await inspect(arg(0));
-  const pre = await target(work, work.mediaType, workId, releaseId);
-  if (pre.existing.length)
+  const pre = await target(work, work.mediaType, workId, releaseId, selection);
+  if (pre.existing.length && !pre.unfinished.length)
     return {
       skipped: true,
       reason: "existing",
@@ -102,17 +183,62 @@ async function run() {
       site,
       workId,
       releaseId,
+      ...selection,
     };
+  // Re-running the original command may reuse only a verified archive that
+  // already started uploading to this exact account and destination.
+  const dir = preparedPath(work, root);
+  const resumeHashes = pre.unfinished
+    .filter((i) => i.sha256 && i.resumable)
+    .map((i) => i.sha256);
+  const exists = await lstat(dir).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return undefined;
+  });
+  if (exists) {
+    if (!exists.isDirectory() || !resumeHashes.length)
+      throw Error(
+        "原档目录已存在，请核准后使用 --prepared，或更换 --output 目录：" + dir,
+      );
+    const cached = JSON.parse(
+      await readFile(join(dir, "original.json"), "utf8"),
+    );
+    if (
+      !resumeHashes.includes(cached.artifact?.sha256) ||
+      cached.work?.id !== work.id ||
+      cached.work?.page !== work.page ||
+      cached.work?.mediaType !== work.mediaType ||
+      cached.work?.title !== work.title ||
+      cached.work?.nsfw !== work.nsfw ||
+      cached.files?.length !== items.length ||
+      items.some(
+        (it, i) =>
+          it.path !== cached.files[i]?.path ||
+          (it.size !== undefined && it.size !== cached.files[i].size) ||
+          (it.sha256 && it.sha256.toLowerCase() !== cached.files[i].sha256),
+      )
+    )
+      throw Error("本地原档与中断任务不匹配，请复核原档目录：" + dir);
+    return submit(
+      dir,
+      workId,
+      releaseId,
+      selection,
+      publish,
+      cached.artifact.sha256,
+    );
+  }
   const local = await download(work, items, root, policy);
   console.error("原档已保存", local.dir);
-  const result = await submit(local.dir, workId, releaseId, publish);
-  return { ...result, dir: local.dir };
+  return submit(local.dir, workId, releaseId, selection, publish);
 }
 async function submit(
   dir: string,
   workId: string,
   releaseId: string,
+  selection: Destination,
   publish: boolean,
+  resumeHash?: string,
 ) {
   const meta = JSON.parse(await readFile(join(dir, "original.json"), "utf8"));
   assertWork(meta.work);
@@ -124,19 +250,37 @@ async function submit(
   const st = await lstat(file);
   if (
     !st.isFile() ||
+    (resumeHash && meta.artifact.sha256 !== resumeHash) ||
     meta.artifact.name !== artifact ||
     st.size !== meta.artifact.size ||
     (await digest(file)) !== meta.artifact.sha256
   )
     throw Error("原档或清单校验失败");
-  const { user, work, release, catalog, provided, existing } = await target(
+  const {
+    user,
+    work,
+    release,
+    catalog,
+    provided,
+    existing,
+    unfinished,
+    medium,
+    unit,
+  } = await target(
     meta.work,
     type,
     workId,
     releaseId,
+    selection,
+    meta.artifact.sha256,
   );
   const plan = {
+    dir,
     site,
+    ...selection,
+    medium: medium?.title,
+    unit: unit?.title,
+    unfinished,
     user,
     mediaType: type,
     fileName,
@@ -158,12 +302,19 @@ async function submit(
   };
   if (existing.length) return { ...plan, skipped: true, reason: "existing" };
   if (!publish) return plan;
+  if (
+    resumeHash &&
+    !unfinished.some((i) => i.sha256 === resumeHash && i.resumable)
+  )
+    throw Error("待续传任务已变化，请重新核对账号和投稿状态");
   const input = await open(file, "r");
   let assetId = "";
   try {
     const init = await api("uploads/init", {
       workId,
       releaseId,
+      ...selection,
+      sha256: plan.sha256,
       workTitle: work.title,
       workCover: work.cover,
       workSummary: work.summary,
@@ -177,16 +328,26 @@ async function submit(
       isR18: plan.isR18,
       tags: [],
     });
+    // The server serializes init across processes and devices. An active
+    // upload owned by another valid grant is blocked, never reported as done.
+    if (Array.isArray(init.existing)) {
+      const match = candidates(
+        init.existing,
+        releaseId,
+        type,
+        selection,
+        plan.sha256,
+      );
+      if (match.existing.length)
+        return { ...plan, ...match, skipped: true, reason: "existing" };
+      throw Error(
+        "此任务正在其他授权下上传或没有可验证的摘要，请在我的上传中核对",
+      );
+    }
+    const done = validateSession(init, st.size, plan.sha256);
     assetId = init.assetId;
     const { partSize, totalParts } = init;
-    if (
-      !Number.isSafeInteger(partSize) ||
-      partSize < 1 ||
-      partSize > 256 * 1024 * 1024 ||
-      totalParts !== Math.ceil(st.size / partSize) ||
-      !/^[a-f0-9-]+$/i.test(assetId)
-    )
-      throw Error("分片参数异常");
+    let reusedParts = 0;
     // Finish in order. A failed part must never finalize an incomplete ZIP.
     const sent = createHash("sha256");
     for (let i = 1; i <= totalParts; i++) {
@@ -195,12 +356,17 @@ async function submit(
       const { bytesRead } = await input.read(block, 0, block.length, start);
       if (bytesRead !== block.length) throw Error("读取不完整");
       sent.update(block);
+      if (confirmed(done.get(i), block)) {
+        reusedParts++;
+        continue;
+      }
       const result = await api(
         "uploads/" + assetId + "/part/" + i,
         block,
         "PUT",
       );
-      if (result.partNumber !== i || !result.etag) throw Error("分片未确认");
+      if (result.partNumber !== i || !confirmed(result, block))
+        throw Error("分片未确认");
       console.error(i + "/" + totalParts);
     }
     if (
@@ -217,11 +383,15 @@ async function submit(
       asset.releaseId !== releaseId ||
       asset.workId !== workId ||
       asset.mediaType !== type ||
+      !sameSelection(selection, asset) ||
       (type === "audio" && !tracks.length)
     )
       throw Error("请人工复核上传结果");
     return {
       assetId,
+      dir,
+      reusedParts,
+      ...selection,
       status: asset.status,
       mediaType: type,
       tracks: type === "audio" ? tracks.length : undefined,
@@ -230,7 +400,25 @@ async function submit(
       releaseId,
     };
   } catch (e) {
-    if (assetId) console.error("请在我的上传中检查", assetId);
+    // A concurrent identical submission may have completed between parts.
+    // Re-read the exact record before treating a conflict as a success.
+    if (
+      assetId &&
+      e instanceof Error &&
+      /^(?:409\b|403 wrong_grant\b)/.test(e.message)
+    ) {
+      const rows = await uploads(workId).catch(() => []);
+      const match = candidates(
+        rows.filter((i) => i.id === assetId && i.sha256 === plan.sha256),
+        releaseId,
+        type,
+        selection,
+        plan.sha256,
+      );
+      if (match.existing.length)
+        return { ...plan, ...match, skipped: true, reason: "existing" };
+    }
+    if (assetId) console.error("请核对任务后用 --prepared 续传", assetId, dir);
     throw e;
   } finally {
     await input.close();
@@ -238,8 +426,22 @@ async function submit(
 }
 async function main() {
   switch (cmd) {
+    case "match":
+      return arg(0) === "--public"
+        ? match(arg(1), args.slice(2), true)
+        : match(arg(0), args.slice(1));
     case "inspect":
     case "prepare": {
+      const { root, policy, ref, gallery } = options(1);
+      if (ref) {
+        if (cmd === "inspect")
+          return {
+            work: await inspectGallery(ref, gallery),
+            files: [],
+            archiveRequired: true,
+          };
+        return prepareGallery(ref, gallery);
+      }
       const { work, items } = await inspect(arg(0));
       if (cmd === "inspect")
         return {
@@ -252,7 +454,6 @@ async function main() {
             duration,
           })),
         };
-      const { root, policy } = options(1);
       return download(work, items, root, policy);
     }
     case "auth": {
@@ -272,11 +473,35 @@ async function main() {
       await logout();
       return { revoked: true };
     case "bindings":
-      return bindings(id(0));
+      if (args.length > 2) throw Error("bindings WORK_ID [RELEASE_ID]");
+      return bindings(id(0), args.length === 2 ? id(1) : undefined);
+    case "tracks":
+      return tracks(id(0));
+    case "status": {
+      const result = await api("uploads/" + id(0));
+      return {
+        site,
+        assetId: result.assetId,
+        sha256: result.sha256,
+        partSize: result.partSize,
+        totalParts: result.totalParts,
+        completedParts: (result.parts ?? []).map(
+          (p: { partNumber: number }) => p.partNumber,
+        ),
+      };
+    }
+    case "cancel": {
+      if (args.length !== 2 || args[1] !== "--confirm")
+        throw Error("取消未完成投稿需 cancel ASSET_ID --confirm");
+      const assetId = id(0);
+      const result = await api("uploads/" + assetId, undefined, "DELETE");
+      if (!result.ok) throw Error("取消未确认，请核对未完成投稿");
+      return { site, assetId, cancelled: true };
+    }
     case "run":
       return run();
     case "help":
-      return "inspect INPUT | prepare INPUT [--output DIR] [--origin HTTPS]... [--local-root DIR] | auth [--connect] [--media] | logout | bindings WORK_ID | run INPUT WORK_ID RELEASE_ID [--prepared] [--output DIR] [--origin HTTPS]... [--local-root DIR] [--submit]";
+      return "inspect INPUT | prepare INPUT [--output DIR] [--origin HTTPS]... [--local-root DIR] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--output DIR] [--origin HTTPS]... [--local-root DIR] [--submit]";
     default:
       throw Error("未知命令。编目请使用 metafusion-curator，投稿命令见 help。");
   }

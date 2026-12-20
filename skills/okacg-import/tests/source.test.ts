@@ -46,6 +46,12 @@ test("preserve original bytes, variants and attachments, omit download URLs", as
     origins: [new URL(url).origin],
   });
   assert.equal(get.mock.calls.length, 3);
+  // Repack in a different directory, even after the system clock changes.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2030, 4, 5) });
+  const second = await download(work, items, join(root, "second"), {
+    origins: [new URL(url).origin],
+  });
+  assert.equal(second.sha256, sha256);
   const file = join(dir, "original.zip");
   assert.equal(await digest(file), sha256);
   const zip = await readFile(file);

@@ -72,6 +72,18 @@ async function* original(item: SourceFile, signal: AbortSignal) {
   item.sha256 = actual;
 }
 
+// The stable output path allows an interrupted upload to find its own verified copy.
+export function preparedPath(work: SourceWork, root = "downloads") {
+  const folder =
+    createHash("sha256")
+      .update(work.page ?? "local")
+      .digest("hex")
+      .slice(0, 12) +
+    "-" +
+    work.id;
+  return join(root, folder);
+}
+
 export async function download(
   work: SourceWork,
   files: SourceFile[],
@@ -91,14 +103,7 @@ export async function download(
       throw Error("请核对来源并传入 --origin " + web(item.url!).origin);
   }
   await mkdir(root, { recursive: true });
-  const folder =
-    createHash("sha256")
-      .update(work.page ?? "local")
-      .digest("hex")
-      .slice(0, 12) +
-    "-" +
-    work.id;
-  const dir = join(root, folder);
+  const dir = preparedPath(work, root);
   await mkdir(dir, { mode: 0o700 });
   const target = join(dir, artifact);
   const temp = target + ".part";
@@ -115,7 +120,13 @@ export async function download(
         for (const item of items) {
           zip.addReadStreamLazy(
             item.path,
-            { compress: false, size: item.size },
+            {
+              compress: false,
+              size: item.size,
+              // A ZIP rebuilt from identical files must keep the same digest.
+              mtime: new Date(2000, 0, 1, 0, 0, 0),
+              forceDosTimestamp: true,
+            },
             (cb) => {
               const stream = Readable.from(original(item, abort.signal), {
                 objectMode: false,

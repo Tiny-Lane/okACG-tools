@@ -5,7 +5,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export function client(
-  site = process.env.OKACG_URL || "https://test.okacg.cc",
+  site = process.env.OKACG_URL || "https://okacg.cc",
   home = homedir(),
 ) {
   const url = new URL(site);
