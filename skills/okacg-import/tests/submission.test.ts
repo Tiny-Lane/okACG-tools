@@ -157,7 +157,7 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   let created = false,
     complete = 0,
     cancelled = 0,
-    failPart = 2,
+    failSecond = true,
     racing = 0;
   const api = createServer(async (req, res) => {
     const data: Buffer[] = [];
@@ -208,7 +208,8 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
     if (path?.startsWith(prefix + "/part/")) {
       const partNumber = Number(path.slice(-1));
       puts.push(partNumber);
-      if (puts.length === failPart) return send({ error: "interrupted" }, 503);
+      if (partNumber === 2 && failSecond)
+        return send({ error: "interrupted" }, 422);
       const part = {
         partNumber,
         size: body.length,
@@ -290,6 +291,7 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
     await readFile(join(interrupted.dir, "original.txt")),
     source,
   );
+  failSecond = false;
   const result = await invoke(...args);
   assert.equal(result.cleaned, true);
   assert.equal(result.dir, undefined);
@@ -298,7 +300,7 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   assert.deepEqual(await readFile(join(home, "book.txt")), source);
   assert.equal(result.reusedParts, 1);
   assert.equal(result.status, "pending");
-  assert.deepEqual(puts, [1, 2, 2]);
+  assert.deepEqual([...puts].sort(), [1, 2, 2]);
   assert.equal((await invoke(...args)).skipped, true);
   assert.equal(complete, 1);
   row.status = "uploading";
@@ -328,11 +330,11 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   row.status = "uploading";
   racing = 403;
   assert.equal((await invoke(...retry, "--submit")).skipped, true);
-  assert.deepEqual(puts, [1, 2, 2]);
+  assert.deepEqual([...puts].sort(), [1, 2, 2]);
   row.status = "uploading";
   // Cancel also disposes of a previously interrupted, tracked temporary upload.
   session.parts = [];
-  failPart = puts.length + 2;
+  failSecond = true;
   await assert.rejects(invoke(...args), /interrupted/);
   assert.deepEqual(
     await readFile(join(interrupted.dir, "original.txt")),

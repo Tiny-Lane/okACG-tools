@@ -17,7 +17,7 @@ import {
 } from "./gallery.ts";
 
 // Only use a browser opened for this tool. Sign-in and all purchase decisions stay on the site.
-async function launch(profile: string) {
+export async function launch(profile: string) {
   for (const channel of ["msedge", "chrome", undefined]) {
     try {
       return await chromium.launchPersistentContext(profile, {

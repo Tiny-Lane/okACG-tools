@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { siteLink, sourceIdentity, inspectSite, prepareSite } from "./sites.ts";
+import { sendParts, parallelism, type Concurrency } from "./parts.ts";
 import { lstat, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -20,7 +21,6 @@ import {
 } from "./manifest.ts";
 import {
   candidates,
-  confirmed,
   destination,
   entityId,
   sameSelection,
@@ -103,6 +103,7 @@ function options(start: number) {
       temporary: { type: "boolean" },
       prepared: { type: "boolean" },
       submit: { type: "boolean" },
+      concurrency: { type: "string" },
       medium: { type: "string" },
       volume: { type: "string" },
       unit: { type: "string" },
@@ -111,13 +112,17 @@ function options(start: number) {
       "keep-login": { type: "boolean" },
       archive: { type: "string" },
       title: { type: "string" },
+      "media-type": { type: "string" },
       pages: { type: "string" },
     },
   });
   const selection = destination(values);
   if (
     cmd !== "run" &&
-    (values.submit || values.prepared || Object.keys(selection).length)
+    (values.submit ||
+      values.prepared ||
+      values.concurrency !== undefined ||
+      Object.keys(selection).length)
   )
     throw Error("仅 run 支持投稿和关联");
   if (
@@ -130,6 +135,7 @@ function options(start: number) {
   )
     throw Error("已整理的原档无需指定来源");
   const ref = values.prepared ? undefined : galleryLink(arg(0));
+  const external = values.prepared ? undefined : siteLink(arg(0));
   const gallery = {
     browser: values.browser,
     keepLogin: values["keep-login"],
@@ -138,17 +144,20 @@ function options(start: number) {
     pages: values.pages,
   };
   if (
-    (ref && (values.origin || values["local-root"])) ||
-    (!ref && Object.values(gallery).some((v) => v !== undefined))
+    ((ref || external) && (values.origin || values["local-root"])) ||
+    (!external && values["media-type"] !== undefined) ||
+    (!ref && !external && Object.values(gallery).some((v) => v !== undefined))
   )
     throw Error("画廊与普通清单的来源参数不能混用");
   const root =
     values.prepared || cmd === "inspect" ? undefined : outputRoot(values);
   return {
+    external,
     ref,
-    gallery: { ...gallery, output: root },
+    gallery: { mediaType: values["media-type"], ...gallery, output: root },
     selection,
     publish: values.submit === true,
+    concurrency: parallelism(values.concurrency),
     prepared: values.prepared,
     root,
     policy: { origins: values.origin, localRoot: values["local-root"] },
@@ -157,9 +166,19 @@ function options(start: number) {
 async function run() {
   const workId = id(1),
     releaseId = id(2);
-  const { root, policy, publish, prepared, selection, ref, gallery } =
-    options(3);
-  if (prepared) return submit(arg(0), workId, releaseId, selection, publish);
+  const {
+    root,
+    policy,
+    publish,
+    prepared,
+    selection,
+    external,
+    ref,
+    gallery,
+    concurrency,
+  } = options(3);
+  if (prepared)
+    return submit(arg(0), workId, releaseId, selection, publish, concurrency);
   // A previous upload can finish remotely just before the CLI loses its
   // connection. Only remove a copy bound to that exact completed task.
   async function skip(work: SourceWork, existing: Upload[]) {
@@ -189,17 +208,19 @@ async function run() {
       cleaned,
     };
   }
-  if (ref) {
+  if (external || ref) {
     // Check the account and destination before opening a potentially paid download.
-    const gallerySource: SourceWork = {
-      id: "gallery-" + ref.gid,
-      title: "gallery",
-      mediaType: "manga",
-      page: ref.page,
-    };
+    const gallerySource: SourceWork = external
+      ? sourceIdentity(external, gallery)
+      : {
+          id: "gallery-" + ref!.gid,
+          title: "gallery",
+          mediaType: "manga",
+          page: ref!.page,
+        };
     const pre = await target(
       gallerySource,
-      "manga",
+      gallerySource.mediaType,
       workId,
       releaseId,
       selection,
@@ -207,8 +228,17 @@ async function run() {
     if (pre.existing.length) return skip(gallerySource, pre.existing);
     if (pre.unfinished.length)
       throw Error("该目标有未完成的投稿，请先核对并用 --prepared 续传");
-    const preparedGallery = await prepareGallery(ref, gallery);
-    return submit(preparedGallery.dir, workId, releaseId, selection, publish);
+    const preparedGallery = external
+      ? await prepareSite(external, gallery)
+      : await prepareGallery(ref!, gallery);
+    return submit(
+      preparedGallery.dir,
+      workId,
+      releaseId,
+      selection,
+      publish,
+      concurrency,
+    );
   }
   const { work, items } = await inspect(arg(0));
   const pre = await target(work, work.mediaType, workId, releaseId, selection);
@@ -254,12 +284,13 @@ async function run() {
       releaseId,
       selection,
       publish,
+      concurrency,
       cached.artifact.sha256,
     );
   }
   const local = await download(work, items, root, policy);
   console.error("原档已保存", local.dir);
-  return submit(local.dir, workId, releaseId, selection, publish);
+  return submit(local.dir, workId, releaseId, selection, publish, concurrency);
 }
 // Cleanup must run after the upload file handle closes on Windows. A failed
 // cleanup must not turn a successful publication into a second submission.
@@ -269,6 +300,7 @@ async function submit(
   releaseId: string,
   selection: Destination,
   publish: boolean,
+  concurrency: Concurrency,
   resumeHash?: string,
 ) {
   const result = await submitPrepared(
@@ -277,6 +309,7 @@ async function submit(
     releaseId,
     selection,
     publish,
+    concurrency,
     resumeHash,
   );
   if (!publish) return result;
@@ -299,6 +332,7 @@ async function submitPrepared(
   releaseId: string,
   selection: Destination,
   publish: boolean,
+  concurrency: Concurrency,
   resumeHash?: string,
 ) {
   const meta = JSON.parse(await readFile(join(dir, "original.json"), "utf8"));
@@ -408,34 +442,15 @@ async function submitPrepared(
     const done = validateSession(init, st.size, plan.sha256);
     assetId = init.assetId;
     await bindTemporary(dir, site, assetId);
-    const { partSize, totalParts } = init;
-    let reusedParts = 0;
-    // Finish in order. A failed part must never finalize an incomplete ZIP.
-    const sent = createHash("sha256");
-    for (let i = 1; i <= totalParts; i++) {
-      const start = (i - 1) * partSize;
-      const block = Buffer.alloc(Math.min(st.size - start, partSize));
-      const { bytesRead } = await input.read(block, 0, block.length, start);
-      if (bytesRead !== block.length) throw Error("读取不完整");
-      sent.update(block);
-      if (confirmed(done.get(i), block)) {
-        reusedParts++;
-        continue;
-      }
-      const result = await api(
-        "uploads/" + assetId + "/part/" + i,
-        block,
-        "PUT",
-      );
-      if (result.partNumber !== i || !confirmed(result, block))
-        throw Error("分片未确认");
-      console.error(i + "/" + totalParts);
-    }
-    if (
-      (await input.stat()).size !== st.size ||
-      sent.digest("hex") !== plan.sha256
-    )
-      throw Error("上传期间原档发生变化");
+    const reusedParts = await sendParts(
+      input,
+      st.size,
+      init,
+      done,
+      concurrency,
+      (n, block, timing) =>
+        api("uploads/" + assetId + "/part/" + n, block, "PUT", timing),
+    );
     const { asset } = await api("uploads/" + assetId + "/complete", {});
     const tracks = (asset.files || []).filter(
       (f: { role: string }) => f.role === "audio",
@@ -495,7 +510,11 @@ async function main() {
         : match(arg(0), args.slice(1));
     case "inspect":
     case "prepare": {
-      const { root, policy, ref, gallery } = options(1);
+      const { root, policy, ref, external, gallery } = options(1);
+      if (external)
+        return cmd === "inspect"
+          ? { work: await inspectSite(external, gallery), files: [] }
+          : prepareSite(external, gallery);
       if (ref) {
         if (cmd === "inspect")
           return {
@@ -547,6 +566,7 @@ async function main() {
         assetId: result.assetId,
         sha256: result.sha256,
         partSize: result.partSize,
+        maxConcurrency: result.maxConcurrency,
         totalParts: result.totalParts,
         completedParts: (result.parts ?? []).map(
           (p: { partNumber: number }) => p.partNumber,
@@ -573,7 +593,7 @@ async function main() {
     case "run":
       return run();
     case "help":
-      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
+      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | Gallery INPUT: nhentai / E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
     default:
       throw Error("未知命令。编目请使用 metafusion-curator，投稿命令见 help。");
   }

@@ -129,6 +129,7 @@ type Part = { partNumber: number; etag: string; size: number; sha256?: string };
 type Session = {
   assetId: string;
   partSize: number;
+  maxConcurrency?: number;
   totalParts: number;
   sha256: string;
   parts: Part[] | null;

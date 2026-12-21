@@ -146,7 +146,7 @@ export async function publicGallery(ref: Gallery): Promise<GalleryWork> {
 }
 
 // Read and checksum entries in place. Retain the original archive byte for byte.
-function imageHeader(ext: string, b: Buffer) {
+export function imageHeader(ext: string, b: Buffer) {
   const sig = (start: number, end: number) => b.toString("latin1", start, end);
   switch (ext) {
     case ".jpg":

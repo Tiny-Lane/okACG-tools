@@ -4,6 +4,16 @@ import { join } from "node:path";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
+export class RequestError extends Error {
+  status: number;
+  retryAfterMs: number;
+  constructor(status: number, message: string, retryAfterMs = 0) {
+    super(message);
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
 export function client(
   site = process.env.OKACG_URL || "https://okacg.cc",
   home = homedir(),
@@ -89,6 +99,7 @@ export function client(
     path: string,
     body?: object,
     method = body ? "POST" : "GET",
+    timing?: (value: string) => void,
   ) {
     const binary = Buffer.isBuffer(body);
     const res = await fetch(base + "/tools/" + path, {
@@ -99,18 +110,36 @@ export function client(
           ? "application/octet-stream"
           : "application/json",
       },
-      body: binary ? new Uint8Array(body) : JSON.stringify(body),
+      body: binary
+        ? body.buffer instanceof ArrayBuffer
+          ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+          : new Uint8Array(body)
+        : JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(600000),
+      signal: AbortSignal.timeout(binary ? 120000 : 600000),
     });
-    const data = await res.json();
-    if (!res.ok)
-      throw Error(
-        [res.status, data.error, data.message, data.assetId]
+    if (timing) {
+      const origin = res.headers.get("x-origin-seconds");
+      const stages = res.headers.get("server-timing") ?? "";
+      timing(origin ? "origin=" + origin + "s " + stages : stages);
+    }
+    if (!res.ok) {
+      // A gateway timeout may return HTML instead of the API error envelope.
+      const data = await res.json().catch(() => null);
+      const retry = res.headers.get("retry-after");
+      const wait =
+        retry && !/^\d+$/.test(retry)
+          ? Date.parse(retry) - Date.now()
+          : Number(retry) * 1000;
+      throw new RequestError(
+        res.status,
+        [res.status, data?.error, data?.message, data?.assetId]
           .filter(Boolean)
           .join(" "),
+        Math.max(0, wait || 0),
       );
-    return data;
+    }
+    return res.json();
   }
   async function status(media = false) {
     const site = url.origin;
