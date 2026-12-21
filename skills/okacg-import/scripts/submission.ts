@@ -3,12 +3,14 @@ import { isAudioMedia, type Media } from "./manifest.ts";
 
 // The local agent chooses the destination. A source manifest cannot change it.
 type DestinationOptions = {
+  expression?: string;
   medium?: string;
   volume?: string;
   unit?: string;
   track?: string;
 };
 export type Destination = {
+  expressionId?: string;
   mediumId?: string;
   unitId?: string;
   unitKind?: "track" | "content_unit" | "volume";
@@ -19,6 +21,7 @@ export type Upload = {
   releaseId: string;
   mediaType: Media;
   status: string;
+  expressionId?: string;
   mediumId?: string;
   unitId?: string;
   unitKind?: string;
@@ -47,6 +50,8 @@ function volumeLabel(value: string) {
 
 export function destination(opts: DestinationOptions): Destination {
   const target: Destination = {};
+  if (opts.expression !== undefined)
+    target.expressionId = entityId(opts.expression);
   if (opts.medium !== undefined) target.mediumId = entityId(opts.medium);
   if (opts.track !== undefined) {
     if (
@@ -95,6 +100,7 @@ export async function verifySelection(
 // human-facing labels, which may vary across clients and languages.
 export function sameSelection(target: Destination, item: Destination | Upload) {
   return (
+    (item.expressionId || "") === (target.expressionId || "") &&
     (item.mediumId || "") === (target.mediumId || "") &&
     (item.unitId || "") === (target.unitId || "") &&
     (item.unitKind || "") === (target.unitKind || "") &&
@@ -113,7 +119,7 @@ export function candidates(
 ) {
   const rows = items.filter(
     (row) =>
-      row.releaseId === releaseId &&
+      (row.releaseId || "") === releaseId &&
       row.mediaType === type &&
       sameSelection(selection, row) &&
       !["failed", "rejected"].includes(row.status) &&

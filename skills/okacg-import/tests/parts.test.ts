@@ -44,6 +44,14 @@ test("406 ordered reads, 51 verified receipts, bounded out-of-order PUTs and one
   };
   let active = 0,
     peak = 0;
+  // Hold the first batch until all eight readers start. Otherwise an early
+  // simulated 503 can halve the window before a slower disk serves part 59.
+  const batch = Promise.withResolvers<void>();
+  const deadline = setTimeout(
+    () => batch.reject(Error("未启动 8 路分片")),
+    5000,
+  );
+  t.after(() => clearTimeout(deadline));
   const calls: number[] = [];
   try {
     const reused = await sendParts(
@@ -55,6 +63,11 @@ test("406 ordered reads, 51 verified receipts, bounded out-of-order PUTs and one
       async (n, block) => {
         calls.push(n);
         peak = Math.max(++active, peak);
+        if (active === 8) {
+          clearTimeout(deadline);
+          batch.resolve();
+        }
+        await batch.promise;
         await sleep(n === 52 ? 15 : 1);
         active--;
         if (n === 53 && calls.filter((x) => x === 53).length === 1)
@@ -63,7 +76,7 @@ test("406 ordered reads, 51 verified receipts, bounded out-of-order PUTs and one
         return ack(n, block);
       },
     );
-    assert.equal(peak, 3);
+    assert.equal(peak, 8);
     assert.equal(active, 0);
     assert.equal(reused, 51);
     assert.equal(Math.min(...calls), 52);
@@ -132,4 +145,12 @@ test("adaptive throughput probes, backs off, and respects memory and server boun
   const fixed = new UploadWindow(parallelism("16"), 16 * mb);
   fixed.congested(now);
   assert.equal(fixed.limit, 16);
+});
+test("large auto queues start wider while respecting memory and server caps", () => {
+  const mb = 1024 ** 2;
+  assert.equal(new UploadWindow("auto", 16 * mb, 16, 400).limit, 8);
+  assert.equal(new UploadWindow("auto", 16 * mb, 4, 400).limit, 4);
+  assert.equal(new UploadWindow("auto", 64 * mb, 16, 400).limit, 4);
+  assert.equal(new UploadWindow("auto", 16 * mb, 16, 7).limit, 3);
+  assert.equal(new UploadWindow(2, 16 * mb, 16, 400).limit, 2);
 });

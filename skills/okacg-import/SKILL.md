@@ -1,6 +1,6 @@
 ---
 name: okacg-import
-description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai 画廊、Pawchive 帖子、DLsite 已购商品链接、其他站点清单或本地原档整理声音作品、音乐、漫画、小说和视频，核准发行版与卷、章、碟或曲目，查重、续传、取消未完成投稿并投稿到 okACG。涉及 MetaFusion 编目时转交官方技能。
+description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai 画廊、Pawchive 帖子、DLsite 已购商品链接、其他站点清单或本地原档整理声音作品、音乐、漫画、小说和视频，核准语言表达、发行版与卷、章、碟或曲目，查重、续传、取消未完成投稿、投稿到 okACG 和维护已发布资产。涉及 MetaFusion 编目时转交官方技能。
 ---
 
 # okACG 自动投稿
@@ -45,7 +45,7 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai
 
 - 使用 `https://nhentai.net/g/<编号>/`。默认 `inspect URL` 从 v2 公开接口读取资料。检索优先原题，交叉检查 work.searchTitles 和 work.tags 的 artist、group、language、category、parody 等类型，译名和汉化组署名不可替代原题和原作者。画廊编号不能当发行品番。
 - `prepare URL` 按 v2 的完整页面路径下载，最多 3 路，核验媒体编号、页码、图片格式和尺寸，按页码打包。默认不打开浏览器。需要人工比对网页时才用 `inspect URL --browser`，网页遇到交互验证则停止，不尝试绕过。浏览器不能代替 v2 的逐页资料。限流时停止并稍后再试。
-- 离线前执行 `inspect URL --save-metadata FILE.json` 保存 v2 资料，按工作区或临时目录规则存放。已有归档用 `prepare URL --archive FILE` 在线核对，离线附 `--metadata FILE.json`。仅使用可信来源的资料。可额外传入 `--title "已核实题名" --pages N` 作为断言，不能用手填值替代资料。核验画廊编号、题名、页数、逐页格式与尺寸、CRC。相同尺寸不能证明两份图字节一致。original.json 保留原题、别名、带类型标签、分级依据和页面清单。
+- 离线前执行 `inspect URL --save-metadata FILE.json` 保存 v2 资料，按工作区或临时目录规则存放。已有归档用 `prepare URL --archive FILE` 在线核对，离线附 `--metadata FILE.json`。仅使用可信来源的资料。页数自动读取。可分别用 `--title "已核实题名"`、`--pages N`、可重复的 `--expect-tag artist=作者` 交叉核对。译本用 `--translation 中文机翻` 单列说明，保留原题和检索别名。题名核验允许标点与全半角差异，不能用手填值替代资料。核验画廊编号、题名、页数、逐页格式与尺寸、CRC。相同尺寸不能证明两份图字节一致。original.json 保留原题、别名、带类型标签、分级依据和页面清单。
 - 明确的 non-h 等全龄标签按全龄处理，未知从严。核实独立发行的分级后可在 inspect、prepare 或直接 run 指定 `--rating all-ages` 或 `--rating r18`。明确限制级与全龄冲突时停止。投稿前执行第 2、3 节，已整理目录按第 4 节使用 --prepared，不重复传来源参数。
 
 ### DLsite
@@ -70,19 +70,20 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai
 - 查找作品、核对来源或补全资料时，读取同级 `../metafusion-curator/SKILL.md` 和 `../lrm-catalog-standards/SKILL.md`。传入原题、品番、发行日期、语言、社团或出版社、卷号、目录等证据。批量核对关系可使用 `../metafusion-relationship-query/SKILL.md`。工具不可用时使用已授权的 MF MCP 读取对应技能，或从官方仓库同一修订安装完整技能目录。缺少权限时停止对应操作。
 - 只读查证不写入。补全需有用户授权，逐项读原文，新建前按官方技能执行近似查重。使用 MF 自己的本地凭据或 MCP 授权。不要把 MF 令牌交给 okACG，勿在对话中索取或输出凭据。
 - 本地同级安装时用 `match work "原题" "核实过的别名"` 和 `match release "发行题名"` 调用官方 mf-find-identity 的 --approximate，必要时 `match agent "署名"`。仅查询 findverse.cc 公开资料时可用 `match --public work "已核实的公开题名"`，也可换为 release 或 agent。它仅向公开目录发送检索词，不要求编辑授权。私有检索及失败的请求不可转发给公开目录。命令只读，返回候选 UUID、匹配原因及 assessment。只传已读过并确认的检索词。未安装相邻技能时用 MF 官方 MCP 的 catalog_identity_check，启用 include_approximate。查询失败、结果不完整、不可访问或仍有未决候选都不能当作无条目。
-- 逐项读取候选原文和关系，确认创作类型、内容身份、作者或社团、语言、分卷和版本。已存在的 Work + Release 优先复用，仅补证据充分的缺项；匹配 Work 但缺 Release 时，核实独立发行依据后创建 Release，通过 subjects 引用现有 Work。两者均缺时先用原名、变体和署名再次查重，逐个实体按官方规则创建 Work、Release 及必要关系。不要为单个上传文件或画廊自动新建发行版。无独立发行依据时暂停核实。需编辑时在官方副本里 checkout、stage、commit、push。未授予编辑范围时先交付缺项和所需授权。不可将抓取数据批量直写或自动选择第一条。
-- 取得已合入正式目录的 Work 和 Release UUID、发行依据与条目链接。若有编辑，记录变更与合入结果。PR 待审、推送结果未知、同名冲突或版本不唯一时先停，给出 PR 或候选差异。重新开始时先回读实际状态。禁止用暂存 ID 投稿。
+- 逐项读取候选原文和关系，确认创作类型、内容身份、作者或社团、语言、分卷和版本。已存在的 Work + Release 优先复用，仅补证据充分的缺项；匹配 Work 但缺 Release 时，核实独立发行依据后创建 Release，通过 subjects 引用现有 Work。两者均缺时先用原名、变体和署名再次查重，逐个实体按官方规则创建 Work、Release 及必要关系。不要为单个上传文件或画廊自动新建发行版。第三方译本按作品下 Expression 查证语言、版本说明和译者，无独立发行依据时勿虚构发行或载体。需编辑时在官方副本里 checkout、stage、commit、push。未授予编辑范围时先交付缺项和所需授权。不可将抓取数据批量直写或自动选择第一条。
+- 取得已合入正式目录的 Work 与 Release 或 Expression UUID、发行依据与条目链接。若有编辑，记录变更与合入结果。PR 待审、推送结果未知、同名冲突或版本不唯一时先停，给出 PR 或候选差异。重新开始时先回读实际状态。禁止用暂存 ID 投稿。
 - 只查目录的任务在此结束，无需申请投稿权限。
 
 ## 3. 核对 okACG 授权与关联
 
-- `auth` 检查本站设备授权，漫画、小说和视频加 `--media`。若 next 包含 connect，追加 `--connect` 运行同一命令。把设备页和短码交给用户本人核对并保持进程运行。不要代点同意。授权账号不符或站点关闭投稿时停止写入。用户要求撤销时执行 `logout`。
-- 运行 `bindings WORK_ID [RELEASE_ID]` 在 okACG 复核 work.id 和 releases。指定 RELEASE_ID 读取该版载体，若 mediumsDeferred 为 true 需带上发行版 ID 重新查询。曲目使用 `tracks MEDIUM_ID`。核对正式 UUID、品番、卷次和上下级关系，不按排名或文件顺序猜测。与 MF 不符时返回第 2 步复核。
+- 投稿前用 `auth --media-type TYPE` 检查范围，TYPE 取实际媒体类型。新设备授权会显示自动续期许可，最长 30 天。若 next 包含 connect，追加 `--connect` 运行同一命令。把设备页和短码交给用户本人核对并保持进程运行。不要代点同意。授权账号不符或站点关闭投稿时停止写入。用户要求撤销时执行 `logout`。
+- 运行 `bindings WORK_ID [RELEASE_ID]` 在 okACG 复核 work.id 和 releases。指定 RELEASE_ID 读取该版载体，若 mediumsDeferred 为 true 需带上发行版 ID 重新查询。曲目使用 `tracks MEDIUM_ID`。核对 expressions 的 language 和 title。独立译本传 `run INPUT WORK_ID - --expression EXPRESSION_ID`，仅当发行关系确凿时将 `-` 换成发行 UUID。核对正式 UUID、品番、卷次和上下级关系，不按排名或文件顺序猜测。与 MF 不符时返回第 2 步复核。
 - 根据用户指定的投稿范围选择下表参数。每次计划、投稿和重试都传入同一组参数。没有正式章节或单曲 ID 时不得猜测或擅自改投整版。
 
 | 目标 | 追加到 run 的参数 |
 | --- | --- |
 | 完整发行版 | 无 |
+| 第三方译本 | 发行位置填 `-`，追加 `--expression EXPRESSION_ID` |
 | 小说或漫画分卷 | `--volume 1` 或 `--volume "番外篇"`，纯数字会转为第 N 卷 |
 | 单碟、单载体 | `--medium MEDIUM_ID` |
 | 具体章节 | `--unit CONTENT_UNIT_ID`，已核实的卷名和载体可另填 `--volume` 和 `--medium` |
@@ -97,9 +98,16 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai
 
 ## 5. 恢复和取消
 
-- run 默认 `--concurrency auto`，从 3 路起步，按实际确认速度调节，临时错误自动降速。可指定 `--concurrency 1` 到 `--concurrency 24` 固定并发，受 init 的 maxConcurrency 和 256 MiB 在途分片预算约束，直接投稿与 --prepared 均适用。按 init 返回的 partSize 分片。旧任务不要改分片大小或删除会话。每个 PUT 对暂时性网络错误、超时、限流和 5xx 最多重试 3 次，不重复发起完成请求。
+- run 默认 `--concurrency auto`，按待传片数从 3、5、8 路起步，按实际确认速度调节，临时错误自动降速。可指定 `--concurrency 1` 到 `--concurrency 24` 固定并发，受 init 的 maxConcurrency 和 256 MiB 在途分片预算约束，直接投稿与 --prepared 均适用。按 init 返回的 partSize 分片。旧任务不要改分片大小或删除会话。每个 PUT 对暂时性网络错误、超时、限流和 5xx 最多重试 3 次，不重复发起完成请求。
 - 上传慢时比较每片 stderr 的客户端毫秒数、origin 秒数、body、storage 和 commit 毫秒数，分别对应请求往返、源站代理、API 收取请求体、写入对象存储和保存回执。多片并行时进度是确认总数，片号可能乱序。不要把分片耗时直接相加当作总耗时。
 - 遇到中断或超时，保留原档目录，先通过 --prepared 计划检查 existing 和 unfinished。当前授权的未完成任务可用 `status ASSET_ID` 查看已确认分片。若已出现待审或已发布记录，无需重传。
 - 原投稿授权仍有效且目标明确时，使用同一账号、相同 DIR 与目标参数执行 `run DIR WORK_ID RELEASE_ID [目标参数] --prepared --submit`，也可以重跑原命令。工具会重新核验原档和分片摘要，仅发送缺失或校验不符的分片。reusedParts 是复用数量。设备授权已过期时先由本人重新授权原账号，再用 --prepared 续传。
 - 如 unfinished 中的任务显示 resumable=false，确认是否仍有其他有效授权在上传。旧任务无摘要时引导用户在“我的上传”核对处理，不要自动取消或绕过查重。
 - 仅在用户明确要求取消指定的未完成投稿时，先核验站点、账号、任务 ID 和进度，再执行 `cancel ASSET_ID --confirm`。只处理当前授权的未完成任务。核对 cleaned，用户的输入文件和持久目录应继续保留。
+
+## 6. 维护已发布资产
+
+- `uploads WORK_ID` 查本人投稿。需要维护已发布资产时单独使用 `auth --manage --connect`，说明该权限包括全站永久删除，由管理员本人核对授权。普通投稿不请求维护范围。
+- `asset ID` 核对站点、投稿、文件与绑定。`refresh ID` 刷新 MF 资料，保留本地投稿标题。仅在需要改标题时加 `--title TEXT`。检查 bindingIssue，旧载体已删除时不要重投。
+- 用 `bindings WORK_ID [RELEASE_ID]` 核对表达、发行和载体。先执行 `rebind ID WORK_ID RELEASE_ID|- [--expression ID] [--medium ID] [--volume LABEL] [--unit ID | --track ID]` 比对计划。改绑会替换全部关联，须明确保留卷、章等信息。核实授权与目标后加 `--confirm`，回读相同资产 ID、文件和关联。中文机翻与官方简中译本即使同语言也不可混用。
+- 仅在用户明确要求永久删除指定已发布投稿时使用 `delete ID --confirm`。核对 deleted 和 storageClean，清理失败时告知管理员。不要用删除解决快照、改绑或查重问题。

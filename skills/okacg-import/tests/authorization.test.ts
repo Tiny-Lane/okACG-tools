@@ -123,3 +123,50 @@ test("standalone agent can prepare an offline book without a catalog URL or cred
   assert.match(changed.stderr, /有改动/);
   assert.ok((await readdir(dir)).includes(artifact));
 });
+test("concurrent authorization rejections rotate once, retain scopes and revoke the latest grant", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "okacg-rotate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.mock.method(console, "error", () => {});
+  const scope = "meta.read upload upload.media asset.manage offline_access";
+  let rotations = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const form = init.body as URLSearchParams;
+    if (url.endsWith("/device")) {
+      assert.equal(form.get("scope"), scope);
+      return Response.json({
+        verification_uri: origin + "/device",
+        device_code: "demo",
+        interval: 0,
+        expires_in: 60,
+      });
+    }
+    if (url.endsWith("/token")) {
+      if (form.get("grant_type") === "refresh_token") {
+        assert.equal(form.get("refresh_token"), "r0");
+        rotations++;
+      }
+      return Response.json({
+        access_token: "a" + rotations,
+        refresh_token: "r" + rotations,
+        expires_in: 7200,
+        scope,
+      });
+    }
+    if (url.endsWith("/revoke")) {
+      assert.equal(form.get("token"), "r1");
+      return Response.json({});
+    }
+    const bearer = new Headers(init.headers).get("authorization");
+    if (bearer === "Bearer a0") return Response.json({}, { status: 401 });
+    assert.equal(bearer, "Bearer a1");
+    return Response.json({ scope, role: "admin", canUpload: true });
+  });
+  const auth = client(origin, root);
+  await auth.login(true, true, true);
+  const outcomes = await Promise.all(
+    Array.from({ length: 12 }, () => auth.status(true, true, true)),
+  );
+  assert.ok(outcomes.every((x) => x.ready));
+  assert.equal(rotations, 1);
+  await auth.logout();
+});

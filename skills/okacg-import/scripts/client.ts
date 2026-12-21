@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { rename, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export class RequestError extends Error {
@@ -37,10 +37,23 @@ export function client(
     createHash("sha256").update(url.origin).digest("hex"),
   );
   const key = join(dir, "access");
-  const read = async () =>
-    readFile(key, "utf8").catch(() => {
-      throw Error("需要 okACG 设备授权");
-    });
+  type Grant = {
+    access: string;
+    refresh?: string;
+    expires: number;
+    scope: string;
+    session: string;
+  };
+  const read = async (): Promise<Grant> =>
+    readFile(key, "utf8")
+      .then((raw) =>
+        raw.startsWith("{")
+          ? JSON.parse(raw)
+          : { access: raw, expires: 0, scope: "", session: "" },
+      )
+      .catch(() => {
+        throw Error("需要 okACG 设备授权");
+      });
   async function oauth(path: string, fields: Record<string, string>) {
     const res = await fetch(base + "/oauth/" + path, {
       method: "POST",
@@ -52,13 +65,87 @@ export function client(
     if (!res.ok && !data.error) throw Error("OAuth HTTP " + res.status);
     return data;
   }
+  // Commit the pair atomically so parallel PUTs never see half of a rotation.
+  async function save(
+    data: {
+      access_token: string;
+      refresh_token?: string;
+      scope: string;
+      expires_in: number;
+    },
+    session = randomUUID() as string,
+  ): Promise<Grant> {
+    if (
+      !data.access_token ||
+      !Number.isFinite(data.expires_in) ||
+      data.expires_in <= 0 ||
+      (data.scope.split(" ").includes("offline_access") && !data.refresh_token)
+    )
+      throw Error("授权响应不完整");
+    const grant = {
+      access: data.access_token,
+      refresh: data.refresh_token,
+      expires: Date.now() + data.expires_in * 1000,
+      scope: data.scope,
+      session,
+    };
+    const tmp = key + "." + randomUUID();
+    try {
+      await writeFile(tmp, JSON.stringify(grant), { mode: 0o600, flag: "wx" });
+      await rename(tmp, key);
+    } finally {
+      await rm(tmp, { force: true });
+    }
+    return grant;
+  }
+  let refreshing: Promise<Grant> | undefined;
+  async function renew(old: Grant): Promise<Grant> {
+    if (!refreshing)
+      refreshing = (async () => {
+        const current = await read();
+        if (current.session !== old.session || !current.refresh)
+          throw new RequestError(401, "401 请重新检查设备授权");
+        if (current.access !== old.access) return current;
+        const data = await oauth("token", {
+          grant_type: "refresh_token",
+          refresh_token: current.refresh,
+        });
+        if (data.error || data.scope !== current.scope) {
+          // Another CLI may already have rotated this grant.
+          const latest = await read();
+          if (latest.session === old.session && latest.access !== old.access)
+            return latest;
+          if (data.error && data.error !== "invalid_grant")
+            throw Error("续期失败 " + data.error);
+          throw new RequestError(
+            401,
+            "401 设备授权已过期，请执行 auth --connect",
+          );
+        }
+        if ((await read()).access !== old.access)
+          throw Error("授权变更，请重新检查账号");
+        return save(data, current.session);
+      })().finally(() => {
+        refreshing = undefined;
+      });
+    const next = await refreshing;
+    if (next.session !== old.session) throw Error("授权变更，请重新检查账号");
+    return next;
+  }
   async function logout() {
-    const response = await oauth("revoke", { token: await read() });
+    const current = await read();
+    const response = await oauth("revoke", {
+      token: current.refresh || current.access,
+    });
     if (response.error) throw Error(response.error);
     await rm(key);
   }
-  async function login(media = false) {
-    const scope = "meta.read upload" + (media ? " upload.media" : "");
+  async function login(media = false, manage = false, renewable = false) {
+    const scope =
+      "meta.read upload" +
+      (media || manage ? " upload.media" : "") +
+      (manage ? " asset.manage" : "") +
+      (renewable ? " offline_access" : "");
     const d = await oauth("device", { scope });
     if (
       d.error ||
@@ -89,7 +176,7 @@ export function client(
         throw Error(data.error || "授权失败");
       await mkdir(dir, { recursive: true, mode: 0o700 });
       if (await readFile(key, "utf8").catch(() => null)) await logout();
-      await writeFile(key, data.access_token, { mode: 0o600, flag: "wx" });
+      await save(data);
       return { site: url.origin, scope, expiresIn: data.expires_in };
     }
     throw Error("授权超时");
@@ -102,22 +189,32 @@ export function client(
     timing?: (value: string) => void,
   ) {
     const binary = Buffer.isBuffer(body);
-    const res = await fetch(base + "/tools/" + path, {
-      method,
-      headers: {
-        Authorization: "Bearer " + (await read()),
-        "Content-Type": binary
-          ? "application/octet-stream"
-          : "application/json",
-      },
-      body: binary
-        ? body.buffer instanceof ArrayBuffer
-          ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-          : new Uint8Array(body)
-        : JSON.stringify(body),
-      redirect: "error",
-      signal: AbortSignal.timeout(binary ? 120000 : 600000),
-    });
+    let grant = await read();
+    if (grant.refresh && grant.expires <= Date.now() + 30000)
+      grant = await renew(grant);
+    const send = (token: string) =>
+      fetch(base + "/tools/" + path, {
+        method,
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": binary
+            ? "application/octet-stream"
+            : "application/json",
+        },
+        body: binary
+          ? body.buffer instanceof ArrayBuffer
+            ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+            : new Uint8Array(body)
+          : JSON.stringify(body),
+        redirect: "error",
+        signal: AbortSignal.timeout(binary ? 120000 : 600000),
+      });
+    let res = await send(grant.access);
+    // Only replay authentication rejections. Never retry ambiguous writes here.
+    if (res.status === 401 && grant.refresh) {
+      await res.body?.cancel();
+      res = await send((await renew(grant)).access);
+    }
     if (timing) {
       const origin = res.headers.get("x-origin-seconds");
       const stages = res.headers.get("server-timing") ?? "";
@@ -141,7 +238,7 @@ export function client(
     }
     return res.json();
   }
-  async function status(media = false) {
+  async function status(media = false, manage = false, renewable = false) {
     const site = url.origin;
     const local = await readFile(key, "utf8").catch(
       (e: NodeJS.ErrnoException) => {
@@ -154,7 +251,13 @@ export function client(
     try {
       const status = await api("me");
       const next: string[] = [];
-      if (media && !status.scope.split(" ").includes("upload.media"))
+      const scopes = status.scope.split(" ");
+      if (manage && status.role !== "admin") next.push("admin_required");
+      else if (
+        ((media || manage) && !scopes.includes("upload.media")) ||
+        (manage && !scopes.includes("asset.manage")) ||
+        (renewable && !scopes.includes("offline_access"))
+      )
         next.push("connect");
       if (!status.canUpload) next.push("uploads_disabled");
       return {

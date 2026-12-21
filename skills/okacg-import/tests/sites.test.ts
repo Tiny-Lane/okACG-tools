@@ -66,7 +66,11 @@ test("source identities and download hosts cannot be substituted", () => {
   assert.throws(() => siteLink(book.page + "1/"));
   assert.throws(() => sourceIdentity(dl, {}));
   assert.throws(() => sourceIdentity(book, { mediaType: "voice" }));
-  assert.throws(() => sourceIdentity(book, { archive: "test", title: "test" }));
+  assert.throws(() => sourceIdentity(book, { archive: "test", pages: "0" }));
+  assert.equal(
+    sourceIdentity(book, { archive: "test", title: "test" }).title,
+    "test",
+  );
   assert.ok(
     matchesPurchase(dl, "https://download.dlsite.com/path", "RJ00123456.zip"),
   );
@@ -131,6 +135,18 @@ test("nhentai offline archive checks every page, skips network and preserves byt
     prepareSite(book, { ...opts, metadata, pages: "2", title: "unrelated" }),
     /题名/,
   );
+  await assert.rejects(
+    prepareSite(book, { ...opts, metadata, expectTags: ["group=Artist"] }),
+    /标签不符/,
+  );
+  const checked = await inspectSite(book, {
+    ...opts,
+    metadata,
+    expectTags: ["artist=Artist"],
+    translation: "汉化版",
+  });
+  assert.equal(checked.title, "原題");
+  assert.equal((checked as { translation?: string }).translation, "汉化版");
   const mismatched = v2();
   mismatched.pages[0].width = 100;
   await writeFile(metadata, JSON.stringify(mismatched));
@@ -143,11 +159,17 @@ test("nhentai offline archive checks every page, skips network and preserves byt
     prepareSite(book, { ...opts, metadata, pages: "1" }),
     /页数不一致/,
   );
-  const result = await prepareSite(book, { ...opts, metadata, pages: "2" });
+  const result = await prepareSite(book, {
+    ...opts,
+    metadata,
+    title: "（中文机翻）Ｆｉｘ－ｔｕｒｅ",
+  });
   assert.equal(mock.mock.callCount(), 1);
   const meta = JSON.parse(
     await readFile(join(result.dir, "original.json"), "utf8"),
   );
+  assert.equal(meta.work.translation, "中文机翻");
+  assert.equal(meta.work.title, "原題");
   assert.equal(meta.work.tags[0].type, "artist");
   assert.deepEqual(meta.work.searchTitles, ["原題", "Fixture", "Alias"]);
   assert.equal(meta.work.gallery.evidence, "snapshot");

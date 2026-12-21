@@ -18,6 +18,7 @@ export function isAudioMedia(type: Media) {
 export type SourceWork = {
   id: string;
   title: string;
+  translation?: string;
   nsfw?: boolean;
   mediaType: Media;
   catalogNumber?: string;
@@ -70,6 +71,11 @@ export function assertWork(work: SourceWork) {
   )
     throw Error("无效的作品 ID");
   clean(work.title, "title");
+  if (
+    work.translation !== undefined &&
+    Array.from(clean(work.translation, "译本说明")).length > 48
+  )
+    throw Error("译本说明最多 48 字");
   if (work.page !== undefined && web(work.page).search)
     throw Error("作品页不能含查询串");
   if (!Object.hasOwn(media, work.mediaType)) throw Error("未知投稿类型");

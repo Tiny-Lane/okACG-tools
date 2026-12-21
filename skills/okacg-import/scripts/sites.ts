@@ -8,6 +8,8 @@ import { inspectBook, prepareBook } from "./nhentai.ts";
 import { inspectPurchase, preparePurchase } from "./dlsite.ts";
 
 export type SiteOptions = GalleryOptions & {
+  expectTags?: string[];
+  translation?: string;
   mediaType?: string;
   rating?: string;
   metadata?: string;
@@ -68,7 +70,9 @@ export function sourceIdentity(ref: Site, o: SiteOptions): SourceWork {
   const dl = ref.site === "dlsite";
   if (
     dl &&
-    (o.metadata !== undefined ||
+    (o.expectTags !== undefined ||
+      o.translation !== undefined ||
+      o.metadata !== undefined ||
       o.saveMetadata !== undefined ||
       o.rating !== undefined)
   )
@@ -94,13 +98,14 @@ export function sourceIdentity(ref: Site, o: SiteOptions): SourceWork {
   if (o.title !== undefined || o.pages !== undefined) {
     if (
       !o.archive ||
-      !o.title?.trim() ||
-      (!dl && !/^[1-9]\d{0,3}$/.test(o.pages ?? ""))
+      (o.title !== undefined && !o.title.trim()) ||
+      (o.pages !== undefined && !/^[1-9]\d{0,3}$/.test(o.pages))
     )
-      throw Error("离线导入需要 --archive 和 --title，画廊还需 --pages");
+      throw Error("题名和页数仅用于核验 --archive，请检查参数");
   }
   const work: SourceWork = {
     id: ref.site + "-" + ref.number,
+    translation: o.translation?.trim(),
     title: o.title?.trim() || ref.number,
     page: ref.page,
     mediaType: dl ? (o.mediaType as Media) : "manga",

@@ -69,8 +69,41 @@ function metadata(
     throw Error("画廊缺少题名或标签");
   if (!Number.isSafeInteger(pages) || pages < 1 || pages > 3000)
     throw Error("请核对画廊页数，支持 1 至 3000 页");
-  if (o.title && !searchTitles.includes(clean(o.title)))
-    throw Error("手填题名与画廊原题及别名不符");
+  // Never let a display label replace the original or become an MF alias.
+  const key = (t: string) =>
+    t
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[\p{P}\s]+/gu, "");
+  const matches = (v: string) =>
+    searchTitles.some((t) => t === v || (key(t) !== "" && key(t) === key(v)));
+  let translation = source.translation;
+  if (o.title && !matches(clean(o.title))) {
+    const t = clean(o.title).normalize("NFKC");
+    const prefix =
+      /^(?:\(([^()]{1,48})\)|\[([^\[\]]{1,48})\]|【([^【】]{1,48})】)\s*(.+)$/u.exec(
+        t,
+      );
+    const suffix =
+      /^(.+?)\s*(?:\(([^()]{1,48})\)|\[([^\[\]]{1,48})\]|【([^【】]{1,48})】)$/u.exec(
+        t,
+      );
+    const note =
+      prefix && matches(prefix[4])
+        ? prefix.slice(1, 4).find(Boolean)
+        : suffix && matches(suffix[1])
+          ? suffix.slice(2).find(Boolean)
+          : undefined;
+    if (
+      !note ||
+      !/翻[訳译]|机翻|機翻|汉化|漢化|译本|譯本|中文版|translat/i.test(note) ||
+      (translation && key(note) !== key(translation))
+    )
+      throw Error(
+        "手填题名与画廊原题及别名不符，请用 --translation 单独填写译本说明",
+      );
+    translation = note.trim();
+  }
   if (o.pages && Number(o.pages) !== pages)
     throw Error("手填页数与画廊页数不一致");
   const typed = tags.map((t) => {
@@ -84,6 +117,20 @@ function metadata(
       slug: clean(t.slug) || undefined,
     };
   });
+  // Validate independent evidence without fabricating tags from filenames or pixels.
+  for (const expected of o.expectTags ?? []) {
+    const split = expected.indexOf("=");
+    const normalize = (s: string) => s.normalize("NFKC").trim().toLowerCase();
+    if (
+      split < 1 ||
+      !typed.some(
+        (t) =>
+          t.type === normalize(expected.slice(0, split)) &&
+          normalize(t.name) === normalize(expected.slice(split + 1)),
+      )
+    )
+      throw Error("画廊标签不符，请核对 --expect-tag 类型=名称");
+  }
   // A missing rating is not evidence of an all-ages release. Explicit adult markers win.
   const labels = typed
     .filter((t) => t.type === "tag" || t.type === "category")
@@ -108,6 +155,7 @@ function metadata(
   const work = {
     ...source,
     title: searchTitles[0],
+    translation,
     pages,
     searchTitles,
     tags: typed,

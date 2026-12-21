@@ -25,7 +25,7 @@ export class UploadWindow {
   private beforeProbe = 0;
   private hold = 0;
   private reducedAt = -Infinity;
-  constructor(mode: Concurrency, partSize: number, server = 16) {
+  constructor(mode: Concurrency, partSize: number, server = 16, remaining = 0) {
     if (!Number.isSafeInteger(server) || server < 1)
       throw Error("无效的服务器并发上限");
     this.ceiling = Math.max(
@@ -33,7 +33,10 @@ export class UploadWindow {
       Math.min(24, server, Math.floor((256 * 1024 * 1024) / partSize)),
     );
     this.adaptive = mode === "auto";
-    this.limit = Math.min(mode === "auto" ? 3 : mode, this.ceiling);
+    // Slow links can take tens of seconds per receipt. Start large queues
+    // with more independent requests, still inside both server and RAM limits.
+    const initial = remaining >= 24 ? 8 : remaining >= 8 ? 5 : 3;
+    this.limit = Math.min(mode === "auto" ? initial : mode, this.ceiling);
   }
   begin(now: number) {
     if (!this.start) this.start = now;
@@ -148,6 +151,7 @@ export async function sendParts(
     concurrency,
     partSize,
     session.maxConcurrency,
+    totalParts - (session.parts?.length ?? 0),
   );
   console.error(
     "上传并发",

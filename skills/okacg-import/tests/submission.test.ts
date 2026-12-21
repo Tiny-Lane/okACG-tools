@@ -153,7 +153,7 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
     status: "uploading",
   };
   const puts: number[] = [];
-  const scope = "meta.read upload upload.media";
+  const scope = "meta.read upload upload.media offline_access";
   let created = false,
     complete = 0,
     cancelled = 0,
@@ -177,7 +177,12 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
         verification_uri: site + "/device",
       });
     if (path === "oauth/token")
-      return send({ access_token: "synthetic", scope, expires_in: 60 });
+      return send({
+        access_token: "synthetic",
+        refresh_token: "fixture-refresh",
+        scope,
+        expires_in: 60,
+      });
     if (req.headers.authorization !== "Bearer synthetic")
       return send({ error: "login_required" }, 401);
     if (path === "tools/me") return send({ canUpload: true, scope });

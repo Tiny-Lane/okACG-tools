@@ -14,6 +14,7 @@ import { inspect, download, digest, preparedPath } from "./source.ts";
 import {
   assertWork,
   isAudioMedia,
+  media,
   layout,
   safePath,
   web,
@@ -66,9 +67,23 @@ async function target(
   const user = await api("me");
   if (!user.canUpload) throw Error("站点未开放此账号投稿");
   if (!isAudioMedia(type) && !user.scope.split(" ").includes("upload.media"))
-    throw Error("请申请多媒体投稿权限");
-  const { work, releases, units } = await bindings(workId, releaseId);
-  const release = releases.find((r: { id: string }) => r.id === releaseId);
+    throw Error(
+      "请先执行 auth --media-type " + type + " --connect 申请多媒体投稿权限",
+    );
+  const {
+    work,
+    releases,
+    units,
+    expressions = [],
+  } = await bindings(workId, releaseId);
+  const expression = expressions.find(
+    (e: { id: string }) => e.id === selection.expressionId,
+  );
+  if (selection.expressionId && !expression) throw Error("表达不属于所选作品");
+  const release =
+    !releaseId && expression
+      ? { id: "", title: "", mediums: [] }
+      : releases.find((r: { id: string }) => r.id === releaseId);
   if (work.id !== workId || !release)
     throw Error("请确认合并后的作品及其发行版");
   const catalog = String(release.catalogNumber || "").trim();
@@ -86,6 +101,7 @@ async function target(
     user,
     work,
     release,
+    expression,
     catalog,
     provided,
     ...selected,
@@ -105,6 +121,9 @@ function options(start: number) {
       prepared: { type: "boolean" },
       submit: { type: "boolean" },
       concurrency: { type: "string" },
+      expression: { type: "string" },
+      "expect-tag": { type: "string", multiple: true },
+      translation: { type: "string" },
       medium: { type: "string" },
       volume: { type: "string" },
       unit: { type: "string" },
@@ -147,7 +166,9 @@ function options(start: number) {
     throw Error("仅 inspect 可保存画廊资料");
   if (
     !external &&
-    (values.metadata !== undefined ||
+    (values["expect-tag"] !== undefined ||
+      values.translation !== undefined ||
+      values.metadata !== undefined ||
       values["save-metadata"] !== undefined ||
       (!paw && values.rating !== undefined))
   )
@@ -173,6 +194,8 @@ function options(start: number) {
     external,
     ref,
     gallery: {
+      expectTags: values["expect-tag"],
+      translation: values.translation,
       metadata: values.metadata,
       saveMetadata: values["save-metadata"],
       rating: values.rating,
@@ -190,7 +213,7 @@ function options(start: number) {
 }
 async function run() {
   const workId = id(1),
-    releaseId = id(2);
+    releaseId = arg(2) === "-" ? "" : id(2);
   const {
     root,
     policy,
@@ -204,6 +227,8 @@ async function run() {
     gallery,
     concurrency,
   } = options(3);
+  if (!releaseId && (!selection.expressionId || selection.mediumId))
+    throw Error("省略发行时须指定 --expression 且不可指定载体");
   if (prepared)
     return submit(arg(0), workId, releaseId, selection, publish, concurrency);
   // A previous upload can finish remotely just before the CLI loses its
@@ -379,20 +404,11 @@ async function submitPrepared(
     throw Error("清单缺少原档");
   for (const item of meta.files) safePath(item.path);
   const { type, artifact, fileName } = layout(meta.work, meta.files);
-  const file = join(dir, artifact);
-  const st = await lstat(file);
-  if (
-    !st.isFile() ||
-    (resumeHash && meta.artifact.sha256 !== resumeHash) ||
-    meta.artifact.name !== artifact ||
-    st.size !== meta.artifact.size ||
-    (await digest(file)) !== meta.artifact.sha256
-  )
-    throw Error("原档或清单校验失败");
   const {
     user,
     work,
     release,
+    expression,
     catalog,
     provided,
     existing,
@@ -407,6 +423,17 @@ async function submitPrepared(
     selection,
     meta.artifact.sha256,
   );
+  const file = join(dir, artifact);
+  const st = await lstat(file);
+  if (
+    !st.isFile() ||
+    (resumeHash && meta.artifact.sha256 !== resumeHash) ||
+    meta.artifact.name !== artifact ||
+    st.size !== meta.artifact.size ||
+    (await digest(file)) !== meta.artifact.sha256
+  )
+    throw Error("原档或清单校验失败");
+
   const plan = {
     dir,
     site,
@@ -420,7 +447,10 @@ async function submitPrepared(
     sourcePage: meta.work.page,
     sourceCatalog: provided,
     source: meta.work.id,
-    title: meta.work.title,
+    title: meta.work.translation
+      ? `（${meta.work.translation}）${meta.work.title}`
+      : meta.work.title,
+    expression,
     work: work.title,
     workId,
     release: release.title,
@@ -453,7 +483,7 @@ async function submitPrepared(
       workSummary: work.summary,
       creationForm: work.creationForm,
       releaseTitle: release.title,
-      title: meta.work.title,
+      title: plan.title,
       mediaType: type,
       mode: "file",
       fileName,
@@ -496,7 +526,7 @@ async function submitPrepared(
     if (
       !["approved", "pending"].includes(asset.status) ||
       asset.id !== assetId ||
-      asset.releaseId !== releaseId ||
+      (asset.releaseId || "") !== releaseId ||
       asset.workId !== workId ||
       asset.mediaType !== type ||
       !sameSelection(selection, asset) ||
@@ -593,14 +623,31 @@ async function main() {
     case "auth": {
       const { values: v } = parseArgs({
         args,
-        options: { media: { type: "boolean" }, connect: { type: "boolean" } },
+        options: {
+          media: { type: "boolean" },
+          "media-type": { type: "string" },
+          manage: { type: "boolean" },
+          connect: { type: "boolean" },
+        },
       });
-      let state = await status(v.media);
+      const type = v["media-type"];
+      if (type !== undefined && !Object.hasOwn(media, type))
+        throw Error("无效的媒体类型");
+      const multi = v.media || (!!type && !isAudioMedia(type as Media));
+      let state = await status(multi, v.manage, v.connect);
       if (v.connect && state.next.includes("connect")) {
-        await login(v.media);
-        state = await status(v.media);
+        await login(multi, v.manage, true);
+        state = await status(multi, v.manage, true);
       }
-      if (!state.ready) process.exitCode = 3;
+      if (!state.ready) {
+        if (state.next.includes("connect"))
+          console.error(
+            "请执行 auth" +
+              (v.manage ? " --manage" : multi ? " --media" : "") +
+              " --connect",
+          );
+        process.exitCode = 3;
+      }
       return state;
     }
     case "logout":
@@ -625,6 +672,53 @@ async function main() {
         ),
       };
     }
+    case "uploads":
+      return uploads(id(0));
+    case "asset":
+    case "refresh":
+    case "delete":
+    case "rebind": {
+      const assetId = id(0),
+        path = "assets/" + assetId;
+      if (cmd === "delete" && (args.length !== 2 || args[1] !== "--confirm"))
+        throw Error("永久删除需 delete ASSET_ID --confirm");
+      if (cmd === "asset" && args.length !== 1) throw Error("asset ASSET_ID");
+      const state = await status(true, true);
+      if (!state.ready) throw Error("管理员请先执行 auth --manage --connect");
+      if (cmd === "asset") return api(path);
+      if (cmd === "delete") return api(path, { confirm: assetId }, "DELETE");
+      const { values: v } = parseArgs({
+        args: args.slice(cmd === "refresh" ? 1 : 3),
+        options: {
+          title: { type: "string" },
+          confirm: { type: "boolean" },
+          expression: { type: "string" },
+          medium: { type: "string" },
+          volume: { type: "string" },
+          unit: { type: "string" },
+          track: { type: "string" },
+        },
+      });
+      if (cmd === "refresh") {
+        if (Object.keys(v).some((k) => k !== "title"))
+          throw Error("refresh ASSET_ID [--title TEXT]");
+        return api(path + "/refresh", { title: v.title });
+      }
+      // Rebinding replaces every relationship. Show the full before/after first.
+      const workId = id(1),
+        releaseId = arg(2) === "-" ? "" : id(2);
+      const next = { workId, releaseId, ...destination(v), title: v.title };
+      if (!releaseId && (!next.expressionId || next.mediumId))
+        throw Error("请指定发行或独立表达");
+      if (!v.confirm)
+        return {
+          site,
+          before: (await api(path)).asset,
+          after: next,
+          confirmRequired: true,
+        };
+      return api(path + "/rebind", next);
+    }
     case "cancel": {
       if (args.length !== 2 || args[1] !== "--confirm")
         throw Error("取消未完成投稿需 cancel ASSET_ID --confirm");
@@ -645,7 +739,7 @@ async function main() {
     case "run":
       return run();
     case "help":
-      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Pawchive post URL [--file N]... [--rating all-ages|r18] [--media-type voice|audio|manga|novel|video] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | nhentai /g/ URL [--rating all-ages|r18] [inspect --save-metadata JSON | inspect --browser | --archive ZIP [--metadata JSON] [--title TITLE --pages N]] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
+      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Pawchive post URL [--file N]... [--rating all-ages|r18] [--media-type voice|audio|manga|novel|video] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | nhentai /g/ URL [--rating all-ages|r18] [inspect --save-metadata JSON | inspect --browser | --archive ZIP [--metadata JSON] [--translation NOTE] [--expect-tag TYPE=NAME]... [--title TITLE] [--pages N]] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media | --media-type TYPE | --manage] | uploads WORK_ID | asset ID | refresh ID [--title TEXT] | rebind ID WORK_ID RELEASE_ID|- [--expression ID] [--medium ID] [--unit ID | --volume LABEL | --track ID] [--title TEXT] [--confirm] | delete ID --confirm | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID|- [--expression ID] [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
     default:
       throw Error("未知命令。编目请使用 metafusion-curator，投稿命令见 help。");
   }
