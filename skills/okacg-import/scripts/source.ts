@@ -28,7 +28,11 @@ export type InputPolicy = { origins?: string[]; localRoot?: string };
 
 // Stream source bytes without passing site credentials or following redirects.
 // Persist actual lengths and hashes, never paths into the host or temporary URLs.
-async function* original(item: SourceFile, signal: AbortSignal) {
+export async function* original(
+  item: SourceFile,
+  signal: AbortSignal,
+  maxBytes = Infinity,
+) {
   let stream;
   if (item.url) {
     const res = await fetch(web(item.url), {
@@ -58,6 +62,7 @@ async function* original(item: SourceFile, signal: AbortSignal) {
   const hash = createHash("sha256");
   for await (const data of stream) {
     count += data.length;
+    if (count > maxBytes) throw Error("原档超出允许的大小");
     if (item.size !== undefined && count > item.size)
       throw Error("文件超出预期大小 " + item.path);
     hash.update(data);

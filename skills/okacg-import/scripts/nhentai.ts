@@ -1,97 +1,36 @@
-import { realpath, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "playwright-core";
-import { imageHeader, validateArchive } from "./gallery.ts";
+import {
+  checkImage,
+  imageHeader,
+  validateArchive,
+  type PageSpec,
+} from "./gallery.ts";
 import { assertWork, type SourceWork, type SourceFile } from "./manifest.ts";
 import { digest, download } from "./source.ts";
 import { withSiteBrowser } from "./site-browser.ts";
-import { type Book, type SiteOptions } from "./sites.ts";
+import type { Book, SiteOptions } from "./sites.ts";
 
-function metadata(
-  source: SourceWork,
-  title: string,
-  pages: number,
-  aliases: string[] = [],
-  tags: string[] = [],
-) {
-  if (typeof title !== "string" || !title.trim()) throw Error("未找到画廊标题");
-  if (!Number.isSafeInteger(pages) || pages < 1 || pages > 3000)
-    throw Error("请核对画廊页数，支持 1 至 3000 页");
-  const work = {
-    ...source,
-    title: title.trim(),
-    pages,
-    searchTitles: [...new Set([title, ...aliases].filter(Boolean))],
-    tags,
-  };
-  assertWork(work);
-  return work;
-}
-async function readGallery(page: Page, ref: Book, source: SourceWork) {
-  console.error("请在专用窗口完成原站要求的操作并返回目标画廊。");
-  await page.goto(ref.page, { waitUntil: "domcontentloaded" });
-  await page.locator("#info h1").waitFor({ timeout: 180000 });
-  if (new URL(page.url()).origin + new URL(page.url()).pathname !== ref.page)
-    throw Error("画廊地址不匹配");
-  const data = await page.evaluate(() => {
-    const text = (s: string) =>
-      document.querySelector(s)?.textContent?.trim() || "";
-    const lines = [...document.querySelectorAll("#tags .tag-container")];
-    const pages = lines
-      .find((x) => /^\s*Pages\s*:/i.test(x.textContent ?? ""))
-      ?.querySelector(".name")?.textContent;
-    return {
-      title: text("#info h1"),
-      original: text("#info h2"),
-      pages: Number(pages?.replace(/,/g, "")),
-      tags: [...document.querySelectorAll("#tags a.tag .name")].map(
-        (el) => el.textContent?.trim() || "",
-      ),
-    };
-  });
-  return metadata(source, data.title, data.pages, [data.original], data.tags);
-}
-export async function inspectBook(
-  ref: Book,
-  source: SourceWork,
-  o: SiteOptions,
-) {
-  if (o.title) return metadata(source, source.title, Number(o.pages));
-  if (o.browser || o.keepLogin)
-    return withSiteBrowser(ref, o, (ctx) =>
-      readGallery(ctx.pages()[0], ref, source),
-    );
-  const res = await fetch("https://nhentai.net/api/gallery/" + ref.number, {
-    credentials: "omit",
-    redirect: "error",
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok)
-    throw Error("画廊资料 HTTP " + res.status + "，请使用 --browser 核对");
-  const row = (await res.json()) as {
-    id: number;
-    num_pages: number;
-    title: { pretty: string; japanese: string; english: string };
-    images: { pages: unknown[] };
-    tags?: { name: string }[];
-  };
-  if (
-    String(row.id) !== ref.number ||
-    row.images?.pages?.length !== row.num_pages ||
-    !row.title
-  )
-    throw Error("画廊编号或页数不一致");
-  const { pretty, japanese, english } = row.title;
-  return metadata(
-    source,
-    pretty || english || japanese,
-    row.num_pages,
-    [japanese, english],
-    row.tags?.map((t) => t.name),
-  );
-}
+type Tag = { type: string; name: string; id?: number; slug?: string };
+type Titles = { japanese?: string; english?: string; pretty?: string };
+type RecordV2 = {
+  id: string | number;
+  media_id: string;
+  title: Titles;
+  tags: Tag[];
+  num_pages: number;
+  pages: PageSpec[];
+};
+const cdn = "https://i.nhentai.net/";
+const headers = {
+  "User-Agent": "okACG-tools/1.0 (https://github.com/Tiny-Lane/okACG-tools)",
+};
+const api = (ref: Book) => "https://nhentai.net/api/v2/galleries/" + ref.number;
+const clean = (s: unknown) =>
+  typeof s === "string" ? s.replace(/\s+/g, " ").trim() : "";
 
-// Read only the actual full-page image displayed by the requested reader, never a thumbnail.
 export function pageImage(url: string, n: number) {
   const u = new URL(url);
   const match = /^\/galleries\/(\d+)\/(\d+)\.(jpe?g|png|gif|webp|avif)$/i.exec(
@@ -102,6 +41,8 @@ export function pageImage(url: string, n: number) {
     u.username ||
     u.password ||
     u.port ||
+    u.search ||
+    u.hash ||
     !/^i\d*\.nhentai\.net$/.test(u.hostname) ||
     !match ||
     Number(match[2]) !== n
@@ -109,54 +50,276 @@ export function pageImage(url: string, n: number) {
     return;
   return { media: match[1], ext: "." + match[3].toLowerCase() };
 }
-async function collectPages(
+
+function metadata(
+  source: SourceWork,
+  titles: Titles,
+  pages: number,
+  tags: Tag[],
+  o: SiteOptions,
+) {
+  const searchTitles = [
+    ...new Set(
+      [titles.japanese, titles.pretty, titles.english]
+        .map(clean)
+        .filter(Boolean),
+    ),
+  ];
+  if (!searchTitles.length || !Array.isArray(tags))
+    throw Error("画廊缺少题名或标签");
+  if (!Number.isSafeInteger(pages) || pages < 1 || pages > 3000)
+    throw Error("请核对画廊页数，支持 1 至 3000 页");
+  if (o.title && !searchTitles.includes(clean(o.title)))
+    throw Error("手填题名与画廊原题及别名不符");
+  if (o.pages && Number(o.pages) !== pages)
+    throw Error("手填页数与画廊页数不一致");
+  const typed = tags.map((t) => {
+    const type = clean(t?.type).toLowerCase(),
+      name = clean(t?.name);
+    if (!type || !name) throw Error("无效的画廊标签");
+    return {
+      type,
+      name,
+      id: Number.isSafeInteger(t.id) ? t.id : undefined,
+      slug: clean(t.slug) || undefined,
+    };
+  });
+  // A missing rating is not evidence of an all-ages release. Explicit adult markers win.
+  const labels = typed
+    .filter((t) => t.type === "tag" || t.type === "category")
+    .map((t) => t.name.toLowerCase().replace(/[-_ ]+/g, " "));
+  const adult = labels.some((t) =>
+    ["r18", "r 18", "r18g", "r 18g", "adult", "explicit", "18+"].includes(t),
+  );
+  const safe = labels.some((t) =>
+    ["non h", "non hentai", "all ages", "全年齢", "全年龄"].includes(t),
+  );
+  if (o.rating === "all-ages" && adult)
+    throw Error("明确的限制级标签与全龄设置冲突");
+  const nsfw =
+    adult || o.rating === "r18" || (!safe && o.rating !== "all-ages");
+  const ratingSource = adult
+    ? "adult-tag"
+    : o.rating
+      ? "explicit"
+      : safe
+        ? "all-ages-tag"
+        : "unknown-restricted";
+  const work = {
+    ...source,
+    title: searchTitles[0],
+    pages,
+    searchTitles,
+    tags: typed,
+    nsfw,
+    ratingSource,
+  };
+  assertWork(work);
+  return work;
+}
+
+async function readGallery(
   page: Page,
   ref: Book,
-  work: ReturnType<typeof metadata>,
-  scratch: string,
-  output?: string,
+  source: SourceWork,
+  o: SiteOptions,
 ) {
-  const items: SourceFile[] = [];
-  let media: string | undefined,
-    total = 0;
-  for (let n = 1; n <= work.pages; n++) {
-    const address = ref.page + n + "/";
-    const [res] = await Promise.all([
-      page.waitForResponse(
-        (r) =>
-          r.status() === 200 &&
-          r.request().resourceType() === "image" &&
-          !!pageImage(r.url(), n),
-        { timeout: 45000 },
-      ),
-      page.goto(address, { waitUntil: "domcontentloaded", timeout: 45000 }),
-    ]);
-    const src = await page
-      .locator("#image-container img")
-      .evaluate((el: HTMLImageElement) => el.currentSrc || el.src);
-    const image = pageImage(res.url(), n)!;
-    media ??= image.media;
-    if (page.url() !== address || src !== res.url() || image.media !== media)
-      throw Error("阅读页与图片来源不一致，第 " + n + " 页");
-    if (Number(res.headers()["content-length"]) > 30 * 1024 ** 2)
-      throw Error("图片超过 30 MiB");
-    const body = await res.body();
-    total += body.length;
-    if (
-      !imageHeader(image.ext, body) ||
-      body.length > 30 * 1024 ** 2 ||
-      total + work.pages * 256 > 2048 * 1024 ** 2
+  const response = await page.goto(ref.page, {
+    waitUntil: "domcontentloaded",
+    timeout: 20000,
+  });
+  const challenge =
+    "原站要求 Cloudflare 验证或拒绝访问，请关闭 --browser 使用公开 v2，或使用已保存的资料和归档";
+  if (
+    [403, 429].includes(response?.status() ?? 0) ||
+    response?.headers()["cf-mitigated"] === "challenge"
+  )
+    throw Error(challenge);
+  if (!response?.ok()) throw Error("画廊页面 HTTP " + response?.status());
+  const state = await page
+    .waitForFunction(
+      () => {
+        if (
+          /just a moment|attention required|security verification|请稍候/i.test(
+            document.title,
+          ) ||
+          document.querySelector(
+            '#challenge-form,#challenge-running,iframe[src*="challenges.cloudflare.com"]',
+          )
+        )
+          return "challenge";
+        if (document.querySelector("#info h1")) return "ready";
+      },
+      undefined,
+      { timeout: 8000 },
     )
-      throw Error("第 " + n + " 页内容或大小异常");
-    const path = String(n).padStart(4, "0") + image.ext;
-    await writeFile(join(scratch, path), body, { flag: "wx", mode: 0o600 });
-    items.push({ path, local: path, size: body.length });
-    if (n % 10 === 0) console.error("画廊", n + "/" + work.pages);
+    .catch(() => {
+      throw Error("无法识别画廊页面，请用公开 v2 核对");
+    });
+  if ((await state.jsonValue()) === "challenge") throw Error(challenge);
+  const u = new URL(page.url());
+  if (u.origin + u.pathname.replace(/\/?$/, "/") !== ref.page)
+    throw Error("画廊地址不匹配");
+  const data = await page.evaluate(() => {
+    const text = (s: string) =>
+      document.querySelector(s)?.textContent?.trim() || "";
+    const lines = [...document.querySelectorAll("#tags .tag-container")];
+    const count = lines
+      .find((x) => /^\s*Pages\s*:/i.test(x.textContent ?? ""))
+      ?.querySelector(".name")?.textContent;
+    const tags = [
+      ...document.querySelectorAll<HTMLAnchorElement>("#tags a.tag"),
+    ].flatMap((a) => {
+      const [, type, slug] = a.pathname.split("/");
+      const name = a.querySelector(".name")?.textContent?.trim();
+      return type && slug && name ? [{ type, slug, name }] : [];
+    });
+    return {
+      title: { english: text("#info h1"), japanese: text("#info h2") },
+      pages: Number(count?.replace(/,/g, "")),
+      tags,
+    };
+  });
+  return metadata(source, data.title, data.pages, data.tags, o);
+}
+
+// A saved snapshot contains public gallery facts only, without related galleries or comments.
+async function details(ref: Book, source: SourceWork, o: SiteOptions) {
+  let row: RecordV2;
+  if (o.metadata) {
+    const st = await lstat(o.metadata);
+    if (!st.isFile() || st.size > 8 * 1024 ** 2)
+      throw Error("需要本地 v2 资料 JSON");
+    row = JSON.parse(
+      (await readFile(o.metadata, "utf8")).replace(/^\uFEFF/, ""),
+    );
+  } else {
+    const res = await fetch(api(ref), {
+      credentials: "omit",
+      redirect: "error",
+      headers,
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok)
+      throw Error(
+        "nhentai v2 HTTP " +
+          res.status +
+          "，请检查访问权限或稍后重试，也可使用已保存的 --metadata",
+      );
+    row = (await res.json()) as RecordV2;
   }
-  return {
-    ...(await download(work, items, output, { localRoot: scratch })),
-    work,
+  if (
+    String(row?.id) !== ref.number ||
+    !/^[1-9]\d*$/.test(String(row.media_id)) ||
+    !Array.isArray(row.pages) ||
+    row.pages.length !== row.num_pages ||
+    !row.title
+  )
+    throw Error("v2 画廊编号或页数不一致");
+  const work = metadata(source, row.title, row.num_pages, row.tags, o);
+  const pages = [...row.pages]
+    .sort((a, b) => a.number - b.number)
+    .map((p, i) => {
+      const path = String(p.path).replace(/^\//, "");
+      if (
+        p.number !== i + 1 ||
+        !/^galleries\/\d+\/\d+\.[a-z]+$/i.test(path) ||
+        pageImage(cdn + path, i + 1)?.media !== String(row.media_id) ||
+        ![p.width, p.height].every((n) => Number.isSafeInteger(n) && n > 0)
+      )
+        throw Error("无效的 v2 图片路径、页码或尺寸，第 " + (i + 1) + " 页");
+      return { number: p.number, path, width: p.width, height: p.height };
+    });
+  const { japanese, english, pretty } = row.title;
+  const snapshot = {
+    id: row.id,
+    media_id: row.media_id,
+    title: {
+      japanese: clean(japanese),
+      english: clean(english),
+      pretty: clean(pretty),
+    },
+    num_pages: pages.length,
+    tags: work.tags,
+    pages,
   };
+  if (o.saveMetadata)
+    await writeFile(o.saveMetadata, JSON.stringify(snapshot, null, 2), {
+      flag: "wx",
+      mode: 0o600,
+    });
+  return {
+    ...work,
+    gallery: {
+      api: api(ref),
+      evidence: o.metadata ? "snapshot" : "v2",
+      mediaId: String(row.media_id),
+      titles: snapshot.title,
+      pages,
+    },
+  };
+}
+
+export async function inspectBook(
+  ref: Book,
+  source: SourceWork,
+  o: SiteOptions,
+) {
+  if (o.browser || o.keepLogin)
+    return withSiteBrowser(ref, o, (ctx) =>
+      readGallery(ctx.pages()[0], ref, source, o),
+    );
+  return details(ref, source, o);
+}
+
+async function fetchPage(spec: PageSpec, stop: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(45000)]);
+    try {
+      const res = await fetch(cdn + spec.path, {
+        credentials: "omit",
+        redirect: "error",
+        headers,
+        signal,
+      });
+      const max = 30 * 1024 ** 2;
+      if (
+        res.status !== 200 ||
+        !res.body ||
+        Number(res.headers.get("content-length")) > max
+      ) {
+        await res.body?.cancel();
+        if (res.status >= 500 && attempt < 2) {
+          await sleep(500 * 2 ** attempt, undefined, { signal: stop });
+          continue;
+        }
+        throw Error(
+          "第 " + spec.number + " 页无法下载或过大，HTTP " + res.status,
+        );
+      }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of res.body) {
+        size += chunk.length;
+        if (size > max) throw Error("单页超过 30 MiB");
+        chunks.push(chunk);
+      }
+      const body = Buffer.concat(chunks);
+      const ext = extname(spec.path).toLowerCase();
+      if (!imageHeader(ext, body))
+        throw Error("第 " + spec.number + " 页图片格式不符");
+      checkImage(body, ext, spec);
+      return body;
+    } catch (err) {
+      if (
+        stop.aborted ||
+        attempt >= 2 ||
+        !(err instanceof TypeError || signal.aborted)
+      )
+        throw err;
+      await sleep(500 * 2 ** attempt, undefined, { signal: stop });
+    }
+  }
 }
 export async function prepareBook(
   ref: Book,
@@ -164,24 +327,66 @@ export async function prepareBook(
   o: SiteOptions,
   scratch: string,
 ) {
+  const browser =
+    o.browser || o.keepLogin
+      ? await withSiteBrowser(ref, o, (ctx) =>
+          readGallery(ctx.pages()[0], ref, source, o),
+        )
+      : undefined;
+  const work = await details(ref, source, o);
+  if (
+    browser &&
+    (browser.pages !== work.pages ||
+      !browser.searchTitles.some((t) => work.searchTitles.includes(t)))
+  )
+    throw Error("画廊页面与 v2 提供的题名或页数不符");
   if (o.archive) {
-    const work = await inspectBook(ref, source, o);
-    const path = resolve(o.archive),
-      name = basename(path);
-    await validateArchive(path, work.pages);
+    const file = resolve(o.archive),
+      name = basename(file);
+    const st = await lstat(file);
+    if (!st.isFile() || !st.size || st.size > 2048 * 1024 ** 2)
+      throw Error("需要普通 ZIP/CBZ 文件，最大 2 GiB");
+    const hash = await digest(file);
+    await validateArchive(file, work.pages, work.gallery.pages);
     return {
       ...(await download(
         work,
-        [{ path: name, local: name, sha256: await digest(path) }],
+        [{ path: name, local: name, sha256: hash }],
         o.output,
-        { localRoot: await realpath(dirname(path)) },
+        { localRoot: await realpath(dirname(file)) },
       )),
       work,
     };
   }
-  return withSiteBrowser(ref, o, async (ctx) => {
-    const page = ctx.pages()[0];
-    const work = await readGallery(page, ref, source);
-    return collectPages(page, ref, work, scratch, o.output);
-  });
+  // Reserve indices synchronously. Workers complete out of order but archive order stays stable.
+  const items: SourceFile[] = [];
+  const cancel = new AbortController();
+  let cursor = 0,
+    total = 0;
+  async function worker() {
+    while (cursor < work.pages && !cancel.signal.aborted) {
+      const i = cursor++,
+        spec = work.gallery.pages[i];
+      const body = await fetchPage(spec, cancel.signal);
+      total += body.length;
+      if (total + work.pages * 256 > 2048 * 1024 ** 2)
+        throw Error("画廊超过 2 GiB");
+      const path =
+        String(i + 1).padStart(4, "0") + extname(spec.path).toLowerCase();
+      await writeFile(join(scratch, path), body, { flag: "wx", mode: 0o600 });
+      items[i] = { path, local: path, size: body.length };
+    }
+  }
+  const tasks = Array.from({ length: Math.min(work.pages, 3) }, worker);
+  try {
+    await Promise.all(tasks);
+  } catch (error) {
+    cancel.abort();
+    await Promise.allSettled(tasks);
+    throw error;
+  }
+  return {
+    ...(await download(work, items, o.output, { localRoot: scratch })),
+    work,
+  };
 }

@@ -1,3 +1,4 @@
+import { imageSize } from "image-size";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, extname, resolve } from "node:path";
 import { crc32 } from "node:zlib";
@@ -164,7 +165,39 @@ export function imageHeader(ext: string, b: Buffer) {
       return false;
   }
 }
-export async function validateArchive(path: string, expected: number) {
+export type PageSpec = {
+  number: number;
+  path: string;
+  width: number;
+  height: number;
+};
+export function checkImage(data: Buffer, ext: string, spec: PageSpec) {
+  verifySize(imageSize(data), ext, spec);
+}
+function verifySize(
+  size: { width: number; height: number },
+  ext: string,
+  spec: PageSpec,
+) {
+  const canonical = (v: string) => v.toLowerCase().replace(".jpeg", ".jpg");
+  if (
+    canonical(ext) !== canonical(extname(spec.path)) ||
+    size.width !== spec.width ||
+    size.height !== spec.height
+  )
+    throw Error("第 " + spec.number + " 页的格式或尺寸与画廊不一致");
+}
+export async function validateArchive(
+  path: string,
+  expected: number,
+  specs?: PageSpec[],
+) {
+  const measurements: {
+    name: string;
+    ext: string;
+    width: number;
+    height: number;
+  }[] = [];
   const st = await lstat(path);
   if (
     !st.isFile() ||
@@ -209,7 +242,9 @@ export async function validateArchive(path: string, expected: number) {
       let size = 0,
         sum = 0,
         head = Buffer.alloc(0);
+      const chunks: Buffer[] = [];
       for await (const chunk of await zip.openReadStreamPromise(entry)) {
+        if (image && specs) chunks.push(chunk);
         size += chunk.length;
         sum = crc32(chunk, sum);
         if (head.length < 16)
@@ -220,6 +255,10 @@ export async function validateArchive(path: string, expected: number) {
       if (image) {
         if (!imageHeader(extname(name).toLowerCase(), head))
           throw Error("图片内容与扩展名不符");
+        if (specs) {
+          const { width, height } = imageSize(Buffer.concat(chunks));
+          measurements.push({ name, ext: extname(name), width, height });
+        }
         pages++;
       }
     }
@@ -234,6 +273,17 @@ export async function validateArchive(path: string, expected: number) {
         pages +
         " 页。请核对版本和格式",
     );
+  if (specs) {
+    // Compare in the same natural filename order as the reader, not ZIP insertion order.
+    measurements.sort((a, b) =>
+      a.name.localeCompare(b.name, "en", { numeric: true }),
+    );
+    measurements.forEach((p, i) => {
+      const spec = specs[i];
+      if (!spec) throw Error("缺少画廊页资料");
+      verifySize(p, p.ext, spec);
+    });
+  }
   return pages;
 }
 

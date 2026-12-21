@@ -18,7 +18,7 @@ import {
 
 // Only use a browser opened for this tool. Sign-in and all purchase decisions stay on the site.
 export async function launch(profile: string) {
-  for (const channel of ["msedge", "chrome", undefined]) {
+  for (const channel of ["chrome", "msedge", undefined]) {
     try {
       return await chromium.launchPersistentContext(profile, {
         channel,

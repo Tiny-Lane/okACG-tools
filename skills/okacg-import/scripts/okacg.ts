@@ -1,3 +1,4 @@
+import { inspectPaw, pawLink, selectPaw, preparePaw } from "./pawchive.ts";
 import { siteLink, sourceIdentity, inspectSite, prepareSite } from "./sites.ts";
 import { sendParts, parallelism, type Concurrency } from "./parts.ts";
 import { lstat, open, readFile } from "node:fs/promises";
@@ -114,6 +115,10 @@ function options(start: number) {
       title: { type: "string" },
       "media-type": { type: "string" },
       pages: { type: "string" },
+      rating: { type: "string" },
+      metadata: { type: "string" },
+      "save-metadata": { type: "string" },
+      file: { type: "string", multiple: true },
     },
   });
   const selection = destination(values);
@@ -135,7 +140,18 @@ function options(start: number) {
   )
     throw Error("已整理的原档无需指定来源");
   const ref = values.prepared ? undefined : galleryLink(arg(0));
+  const paw = values.prepared ? undefined : pawLink(arg(0));
+  if (!paw && values.file) throw Error("--file 仅适用于 Pawchive 帖子");
   const external = values.prepared ? undefined : siteLink(arg(0));
+  if (values["save-metadata"] !== undefined && cmd !== "inspect")
+    throw Error("仅 inspect 可保存画廊资料");
+  if (
+    !external &&
+    (values.metadata !== undefined ||
+      values["save-metadata"] !== undefined ||
+      (!paw && values.rating !== undefined))
+  )
+    throw Error("请使用 nhentai 画廊链接");
   const gallery = {
     browser: values.browser,
     keepLogin: values["keep-login"],
@@ -144,17 +160,26 @@ function options(start: number) {
     pages: values.pages,
   };
   if (
-    ((ref || external) && (values.origin || values["local-root"])) ||
-    (!external && values["media-type"] !== undefined) ||
+    ((ref || external || paw) && (values.origin || values["local-root"])) ||
+    (!external && !paw && values["media-type"] !== undefined) ||
     (!ref && !external && Object.values(gallery).some((v) => v !== undefined))
   )
     throw Error("画廊与普通清单的来源参数不能混用");
   const root =
     values.prepared || cmd === "inspect" ? undefined : outputRoot(values);
   return {
+    paw,
+    fileIds: values.file,
     external,
     ref,
-    gallery: { mediaType: values["media-type"], ...gallery, output: root },
+    gallery: {
+      metadata: values.metadata,
+      saveMetadata: values["save-metadata"],
+      rating: values.rating,
+      mediaType: values["media-type"],
+      ...gallery,
+      output: root,
+    },
     selection,
     publish: values.submit === true,
     concurrency: parallelism(values.concurrency),
@@ -172,6 +197,8 @@ async function run() {
     publish,
     prepared,
     selection,
+    paw,
+    fileIds,
     external,
     ref,
     gallery,
@@ -208,16 +235,25 @@ async function run() {
       cleaned,
     };
   }
-  if (external || ref) {
+  if (external || ref || paw) {
+    const post = paw
+      ? selectPaw(
+          await inspectPaw(paw, gallery.rating),
+          gallery.mediaType,
+          fileIds,
+        )
+      : undefined;
     // Check the account and destination before opening a potentially paid download.
-    const gallerySource: SourceWork = external
-      ? sourceIdentity(external, gallery)
-      : {
-          id: "gallery-" + ref!.gid,
-          title: "gallery",
-          mediaType: "manga",
-          page: ref!.page,
-        };
+    const gallerySource: SourceWork = post
+      ? post.work
+      : external
+        ? sourceIdentity(external, gallery)
+        : {
+            id: "gallery-" + ref!.gid,
+            title: "gallery",
+            mediaType: "manga",
+            page: ref!.page,
+          };
     const pre = await target(
       gallerySource,
       gallerySource.mediaType,
@@ -228,9 +264,11 @@ async function run() {
     if (pre.existing.length) return skip(gallerySource, pre.existing);
     if (pre.unfinished.length)
       throw Error("该目标有未完成的投稿，请先核对并用 --prepared 续传");
-    const preparedGallery = external
-      ? await prepareSite(external, gallery)
-      : await prepareGallery(ref!, gallery);
+    const preparedGallery = post
+      ? await preparePaw(post, root)
+      : external
+        ? await prepareSite(external, gallery)
+        : await prepareGallery(ref!, gallery);
     return submit(
       preparedGallery.dir,
       workId,
@@ -510,7 +548,21 @@ async function main() {
         : match(arg(0), args.slice(1));
     case "inspect":
     case "prepare": {
-      const { root, policy, ref, external, gallery } = options(1);
+      const { root, policy, ref, external, gallery, paw, fileIds } = options(1);
+      if (paw) {
+        const post = await inspectPaw(paw, gallery.rating);
+        if (cmd === "inspect")
+          return {
+            work: post.work,
+            files: post.files.map(({ index, name, url, sha256 }) => ({
+              index,
+              name,
+              origin: new URL(url).origin,
+              sha256,
+            })),
+          };
+        return preparePaw(selectPaw(post, gallery.mediaType, fileIds), root);
+      }
       if (external)
         return cmd === "inspect"
           ? { work: await inspectSite(external, gallery), files: [] }
@@ -593,7 +645,7 @@ async function main() {
     case "run":
       return run();
     case "help":
-      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | Gallery INPUT: nhentai / E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
+      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Pawchive post URL [--file N]... [--rating all-ages|r18] [--media-type voice|audio|manga|novel|video] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | nhentai /g/ URL [--rating all-ages|r18] [inspect --save-metadata JSON | inspect --browser | --archive ZIP [--metadata JSON] [--title TITLE --pages N]] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media] | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
     default:
       throw Error("未知命令。编目请使用 metafusion-curator，投稿命令见 help。");
   }

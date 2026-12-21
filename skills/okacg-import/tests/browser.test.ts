@@ -6,16 +6,16 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   siteLink,
+  inspectSite,
   prepareSite,
   type Purchase,
   type Book,
 } from "../scripts/sites.ts";
 import yazl from "yazl";
-import { validateArchive } from "../scripts/gallery.ts";
 
 // The fixture browser has no account and every network request is handled locally.
 test(
-  "browser reads two gallery pages and saves an authorized library download",
+  "browser preserves tag types, detects challenges and saves an authorized library download",
   { skip: !process.env.GALLERY_BROWSER_TEST, timeout: 60000 },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), "okacg-offline-browser-"));
@@ -24,10 +24,7 @@ test(
     const purchase = siteLink(
       "https://www.dlsite.com/home/work/=/product_id/RJ00123456.html",
     ) as Purchase;
-    const png = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2h0AAAAASUVORK5CYII=",
-      "base64",
-    );
+    let challenge = false;
     const zip = new yazl.ZipFile();
     zip.addBuffer(Buffer.from("RIFFtestWAVE"), "01.wav", { compress: true });
     zip.end();
@@ -60,16 +57,10 @@ test(
             r.fulfill({ body, contentType: "text/html; charset=utf-8" });
           if (u.href === book.page)
             return html(
-              '<div id="info"><h1>Fixture</h1><h2>Other</h2></div><div id="tags"><div class="tag-container">Pages: <span class="name">2</span></div></div>',
+              challenge
+                ? '<title>Just a moment...</title><form id="challenge-form"></form>'
+                : '<div id="info"><h1>Translation</h1><h2>Original</h2></div><div id="tags"><a class="tag" href="/artist/test/"><span class="name">Artist</span></a><div class="tag-container">Pages: <span class="name">2</span></div></div>',
             );
-          if (u.href.startsWith(book.page))
-            return html(
-              '<div id="image-container"><img src="https://i2.nhentai.net/galleries/55/' +
-                u.pathname.split("/")[3] +
-                '.png"></div>',
-            );
-          if (u.hostname === "i2.nhentai.net")
-            return r.fulfill({ body: png, contentType: "image/png" });
           if (u.pathname.endsWith("/userbuy"))
             return html('<a href="/file">Download</a>');
           if (u.pathname === "/file")
@@ -93,8 +84,15 @@ test(
         return ctx;
       },
     );
-    const result = await prepareSite(book, { output: dir });
-    await validateArchive(join(result.dir, result.artifact), 2);
+    const result = await inspectSite(book, { browser: true });
+    assert.equal(result.title, "Original");
+    assert.ok(
+      "tags" in result &&
+        Array.isArray(result.tags) &&
+        result.tags[0].type === "artist",
+    );
+    challenge = true;
+    await assert.rejects(inspectSite(book, { browser: true }), /Cloudflare/);
     const purchaseResult = await prepareSite(purchase, {
       output: dir,
       mediaType: "voice",

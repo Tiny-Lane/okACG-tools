@@ -7,7 +7,12 @@ import { temporaryRoot } from "./temporary.ts";
 import { inspectBook, prepareBook } from "./nhentai.ts";
 import { inspectPurchase, preparePurchase } from "./dlsite.ts";
 
-export type SiteOptions = GalleryOptions & { mediaType?: string };
+export type SiteOptions = GalleryOptions & {
+  mediaType?: string;
+  rating?: string;
+  metadata?: string;
+  saveMetadata?: string;
+};
 export type Book = { site: "nhentai"; number: string; page: string };
 export type Purchase = {
   site: "dlsite";
@@ -61,6 +66,25 @@ export function siteLink(input: string): Site | undefined {
 }
 export function sourceIdentity(ref: Site, o: SiteOptions): SourceWork {
   const dl = ref.site === "dlsite";
+  if (
+    dl &&
+    (o.metadata !== undefined ||
+      o.saveMetadata !== undefined ||
+      o.rating !== undefined)
+  )
+    throw Error("画廊资料和分级参数不适用于 DLsite");
+  if (o.rating !== undefined && !["all-ages", "r18"].includes(o.rating))
+    throw Error("分级需要 --rating all-ages 或 r18");
+  if (
+    o.metadata !== undefined &&
+    (!o.metadata || !o.archive || o.saveMetadata !== undefined)
+  )
+    throw Error("离线资料 --metadata 需要 --archive");
+  if (
+    o.saveMetadata !== undefined &&
+    (!o.saveMetadata || o.keepLogin || o.browser)
+  )
+    throw Error("保存 v2 资料需要指定 JSON 路径，不可使用浏览器");
   if (dl && (!o.mediaType || !Object.hasOwn(media, o.mediaType)))
     throw Error("DLsite 需指定 --media-type voice|audio|manga|novel|video");
   if ((!dl && o.mediaType !== undefined) || (dl && o.pages !== undefined))
@@ -80,7 +104,7 @@ export function sourceIdentity(ref: Site, o: SiteOptions): SourceWork {
     title: o.title?.trim() || ref.number,
     page: ref.page,
     mediaType: dl ? (o.mediaType as Media) : "manga",
-    nsfw: true,
+    nsfw: dl ? true : undefined,
     catalogNumber: dl ? ref.number : undefined,
   };
   assertWork(work);

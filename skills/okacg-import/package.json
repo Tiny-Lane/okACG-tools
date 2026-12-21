@@ -19,6 +19,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "image-size": "2.4.0",
     "playwright-core": "1.66.1",
     "yauzl": "3.4.0",
     "yazl": "^3.3.1"
