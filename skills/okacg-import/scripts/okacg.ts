@@ -70,20 +70,10 @@ async function target(
     throw Error(
       "请先执行 auth --media-type " + type + " --connect 申请多媒体投稿权限",
     );
-  const {
-    work,
-    releases,
-    units,
-    expressions = [],
-  } = await bindings(workId, releaseId);
-  const expression = expressions.find(
-    (e: { id: string }) => e.id === selection.expressionId,
-  );
-  if (selection.expressionId && !expression) throw Error("表达不属于所选作品");
-  const release =
-    !releaseId && expression
-      ? { id: "", title: "", mediums: [] }
-      : releases.find((r: { id: string }) => r.id === releaseId);
+  const { work, releases, units } = await bindings(workId, releaseId);
+  if (source.translation && !selection.translationLanguage)
+    throw Error("请指定译文语言 --translated-to");
+  const release = releases.find((r: { id: string }) => r.id === releaseId);
   if (work.id !== workId || !release)
     throw Error("请确认合并后的作品及其发行版");
   const catalog = String(release.catalogNumber || "").trim();
@@ -101,7 +91,6 @@ async function target(
     user,
     work,
     release,
-    expression,
     catalog,
     provided,
     ...selected,
@@ -121,7 +110,9 @@ function options(start: number) {
       prepared: { type: "boolean" },
       submit: { type: "boolean" },
       concurrency: { type: "string" },
-      expression: { type: "string" },
+      "translated-to": { type: "string" },
+      "translation-label": { type: "string" },
+      "copy-source": { type: "string" },
       "expect-tag": { type: "string", multiple: true },
       translation: { type: "string" },
       medium: { type: "string" },
@@ -213,7 +204,7 @@ function options(start: number) {
 }
 async function run() {
   const workId = id(1),
-    releaseId = arg(2) === "-" ? "" : id(2);
+    releaseId = id(2);
   const {
     root,
     policy,
@@ -227,8 +218,7 @@ async function run() {
     gallery,
     concurrency,
   } = options(3);
-  if (!releaseId && (!selection.expressionId || selection.mediumId))
-    throw Error("省略发行时须指定 --expression 且不可指定载体");
+
   if (prepared)
     return submit(arg(0), workId, releaseId, selection, publish, concurrency);
   // A previous upload can finish remotely just before the CLI loses its
@@ -408,7 +398,6 @@ async function submitPrepared(
     user,
     work,
     release,
-    expression,
     catalog,
     provided,
     existing,
@@ -450,7 +439,6 @@ async function submitPrepared(
     title: meta.work.translation
       ? `（${meta.work.translation}）${meta.work.title}`
       : meta.work.title,
-    expression,
     work: work.title,
     workId,
     release: release.title,
@@ -692,7 +680,9 @@ async function main() {
         options: {
           title: { type: "string" },
           confirm: { type: "boolean" },
-          expression: { type: "string" },
+          "translated-to": { type: "string" },
+          "translation-label": { type: "string" },
+          "copy-source": { type: "string" },
           medium: { type: "string" },
           volume: { type: "string" },
           unit: { type: "string" },
@@ -706,10 +696,9 @@ async function main() {
       }
       // Rebinding replaces every relationship. Show the full before/after first.
       const workId = id(1),
-        releaseId = arg(2) === "-" ? "" : id(2);
+        releaseId = id(2);
       const next = { workId, releaseId, ...destination(v), title: v.title };
-      if (!releaseId && (!next.expressionId || next.mediumId))
-        throw Error("请指定发行或独立表达");
+
       if (!v.confirm)
         return {
           site,
@@ -739,7 +728,7 @@ async function main() {
     case "run":
       return run();
     case "help":
-      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Pawchive post URL [--file N]... [--rating all-ages|r18] [--media-type voice|audio|manga|novel|video] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | nhentai /g/ URL [--rating all-ages|r18] [inspect --save-metadata JSON | inspect --browser | --archive ZIP [--metadata JSON] [--translation NOTE] [--expect-tag TYPE=NAME]... [--title TITLE] [--pages N]] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media | --media-type TYPE | --manage] | uploads WORK_ID | asset ID | refresh ID [--title TEXT] | rebind ID WORK_ID RELEASE_ID|- [--expression ID] [--medium ID] [--unit ID | --volume LABEL | --track ID] [--title TEXT] [--confirm] | delete ID --confirm | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID|- [--expression ID] [--medium ID] [--volume LABEL] [--unit ID | --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
+      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Pawchive post URL [--file N]... [--rating all-ages|r18] [--media-type voice|audio|manga|novel|video] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | nhentai /g/ URL [--rating all-ages|r18] [inspect --save-metadata JSON | inspect --browser | --archive ZIP [--metadata JSON] [--translation NOTE] [--expect-tag TYPE=NAME]... [--title TITLE] [--pages N]] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media | --media-type TYPE | --manage] | uploads WORK_ID | asset ID | refresh ID [--title TEXT] | rebind ID WORK_ID RELEASE_ID [--translated-to CODE] [--translation-label TEXT] [--copy-source scan|digital] [--unit ID | --volume LABEL | --medium ID --track ID] [--title TEXT] [--confirm] | delete ID --confirm | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--translated-to CODE] [--translation-label TEXT] [--copy-source scan|digital] [--volume LABEL] [--unit ID | --medium ID --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
     default:
       throw Error("未知命令。编目请使用 metafusion-curator，投稿命令见 help。");
   }

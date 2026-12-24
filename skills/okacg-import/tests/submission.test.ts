@@ -32,7 +32,7 @@ const workId = randomUUID(),
 const digest = (data: Buffer) =>
   createHash("sha256").update(data).digest("hex");
 
-test("edition, volume, medium and chapter dedupe are independent", () => {
+test("edition, volume, track and chapter dedupe are independent", () => {
   const row: Upload = {
     id: assetId,
     releaseId,
@@ -44,13 +44,14 @@ test("edition, volume, medium and chapter dedupe are independent", () => {
   const rows = [
     { ...row, unitKind: "volume", unitLabel: "第1卷" },
     { ...row, ...chapter, unitLabel: "第一卷 · 第一章" },
-    { ...row, mediumId: medium },
+    { ...row, mediumId: medium, unitKind: "track", unitId: unit },
   ];
   const match = (d: Parameters<typeof destination>[0]) =>
     candidates(rows, releaseId, "novel", destination(d)).existing;
   assert.equal(volume.unitLabel, "第 1 卷");
   assert.equal(match({}).length, 0);
-  assert.equal(match({ medium }).length, 1);
+  assert.throws(() => destination({ medium }));
+  assert.equal(match({ medium, track: unit }).length, 1);
   assert.equal(match({ volume: "2" }).length, 0);
   assert.equal(match({ volume: "1" }).length, 1);
   assert.equal(match({ unit }).length, 1);
@@ -359,4 +360,30 @@ test("CLI resumes an interrupted volume, sees a concurrent completion and cancel
   assert.deepEqual(await readdir(temp.dir), ["notes.txt"]);
   await rm(join(temp.dir, "notes.txt"));
   await rmdir(temp.dir);
+});
+
+test("local translations and file provenance are distinct within the same release", () => {
+  const copy = destination({
+    "translated-to": "zh-Hans",
+    "translation-label": "机翻",
+    "copy-source": "scan",
+  });
+  const items: Upload[] = [
+    { id: assetId, releaseId, mediaType: "manga", status: "approved", ...copy },
+  ];
+  assert.equal(copy.translationLanguage, "zh-hans");
+  for (const other of [
+    {},
+    { ...copy, translationLabel: "人工" },
+    { ...copy, copySource: "digital" },
+    { ...copy, translationLanguage: "en" },
+  ]) {
+    assert.equal(
+      candidates(items, releaseId, "manga", other).existing.length,
+      0,
+    );
+  }
+  assert.equal(candidates(items, releaseId, "manga", copy).existing.length, 1);
+  assert.throws(() => destination({ "translation-label": "机翻" }));
+  assert.throws(() => destination({ "copy-source": "cbz" }));
 });

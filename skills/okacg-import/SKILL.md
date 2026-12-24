@@ -1,6 +1,6 @@
 ---
 name: okacg-import
-description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai 画廊、Pawchive 帖子、DLsite 已购商品链接、其他站点清单或本地原档整理声音作品、音乐、漫画、小说和视频，核准语言表达、发行版与卷、章、碟或曲目，查重、续传、取消未完成投稿、投稿到 okACG 和维护已发布资产。涉及 MetaFusion 编目时转交官方技能。
+description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai 画廊、Pawchive 帖子、DLsite 已购商品链接、其他站点清单或本地原档整理声音作品、音乐、漫画、小说和视频，核准原始发行、译文语言、文件来源和卷、章或曲目，查重、续传、取消未完成投稿、投稿到 okACG 和维护已发布资产。涉及 MetaFusion 编目时转交官方技能。
 ---
 
 # okACG 自动投稿
@@ -33,7 +33,7 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai
 {"work":{"id":"book-42","title":"示例作品","mediaType":"novel","nsfw":false},"files":[{"path":"第一卷.epub","local":"第一卷.epub"}]}
 ```
 
-使用 `prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin URL]... [--local-root DIR]` 仅下载。对远程文件填入 work.page，将 local 换为 url，下载源与本地根目录由命令单独指定。id 为 1 到 100 位字母、数字、点、下划线或连字符，以字母数字开头。mediaType 取 voice、audio、manga、novel、video。ASMR.ONE 默认投到声音作品（voice）。本地和其他来源按作品内容与 MF 作品形态核对，音声作品（audio_drama）、广播剧（radio_drama）用 voice，音乐专辑、原声带、EP 和单曲用 audio。两类都可按载体和音轨关联。
+使用 `prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin URL]... [--local-root DIR]` 仅下载。对远程文件填入 work.page，将 local 换为 url，下载源与本地根目录由命令单独指定。id 为 1 到 100 位字母、数字、点、下划线或连字符，以字母数字开头。mediaType 取 voice、audio、manga、novel、video。ASMR.ONE 默认投到声音作品（voice）。本地和其他来源按作品内容与 MF 作品形态核对，音声作品（audio_drama）、广播剧（radio_drama）用 voice，音乐专辑、原声带、EP 和单曲用 audio。两类都按发行关联，单曲可额外指定所在载体与音轨。
 
 ### Pawchive
 
@@ -70,23 +70,23 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai
 - 查找作品、核对来源或补全资料时，读取同级 `../metafusion-curator/SKILL.md` 和 `../lrm-catalog-standards/SKILL.md`。传入原题、品番、发行日期、语言、社团或出版社、卷号、目录等证据。批量核对关系可使用 `../metafusion-relationship-query/SKILL.md`。工具不可用时使用已授权的 MF MCP 读取对应技能，或从官方仓库同一修订安装完整技能目录。缺少权限时停止对应操作。
 - 只读查证不写入。补全需有用户授权，逐项读原文，新建前按官方技能执行近似查重。使用 MF 自己的本地凭据或 MCP 授权。不要把 MF 令牌交给 okACG，勿在对话中索取或输出凭据。
 - 本地同级安装时用 `match work "原题" "核实过的别名"` 和 `match release "发行题名"` 调用官方 mf-find-identity 的 --approximate，必要时 `match agent "署名"`。仅查询 findverse.cc 公开资料时可用 `match --public work "已核实的公开题名"`，也可换为 release 或 agent。它仅向公开目录发送检索词，不要求编辑授权。私有检索及失败的请求不可转发给公开目录。命令只读，返回候选 UUID、匹配原因及 assessment。只传已读过并确认的检索词。未安装相邻技能时用 MF 官方 MCP 的 catalog_identity_check，启用 include_approximate。查询失败、结果不完整、不可访问或仍有未决候选都不能当作无条目。
-- 逐项读取候选原文和关系，确认创作类型、内容身份、作者或社团、语言、分卷和版本。已存在的 Work + Release 优先复用，仅补证据充分的缺项；匹配 Work 但缺 Release 时，核实独立发行依据后创建 Release，通过 subjects 引用现有 Work。两者均缺时先用原名、变体和署名再次查重，逐个实体按官方规则创建 Work、Release 及必要关系。不要为单个上传文件或画廊自动新建发行版。第三方译本按作品下 Expression 查证语言、版本说明和译者，无独立发行依据时勿虚构发行或载体。需编辑时在官方副本里 checkout、stage、commit、push。未授予编辑范围时先交付缺项和所需授权。不可将抓取数据批量直写或自动选择第一条。
-- 取得已合入正式目录的 Work 与 Release 或 Expression UUID、发行依据与条目链接。若有编辑，记录变更与合入结果。PR 待审、推送结果未知、同名冲突或版本不唯一时先停，给出 PR 或候选差异。重新开始时先回读实际状态。禁止用暂存 ID 投稿。
+- 逐项读取候选原文和关系，确认创作类型、内容身份、作者或社团、语言、分卷和版本。已存在的 Work + Release 优先复用，仅补证据充分的缺项；匹配 Work 但缺 Release 时，核实独立发行依据后创建 Release，通过 subjects 引用现有 Work。两者均缺时先用原名、变体和署名再次查重，逐个实体按官方规则创建 Work、Release 及必要关系。不要为单个上传文件或画廊自动新建发行版。第三方译本跟随被翻译的原始发行，翻译信息仅记在 okACG。不得为第三方翻译或扫描件创建 MF 表达、载体或发行。独立销售的官方译本按实际商品品番选择发行。需编辑时在官方副本里 checkout、stage、commit、push。未授予编辑范围时先交付缺项和所需授权。不可将抓取数据批量直写或自动选择第一条。
+- 取得已合入正式目录的 Work 与 Release UUID、发行依据与条目链接。若有编辑，记录变更与合入结果。PR 待审、推送结果未知、同名冲突或版本不唯一时先停，给出 PR 或候选差异。重新开始时先回读实际状态。禁止用暂存 ID 投稿。
 - 只查目录的任务在此结束，无需申请投稿权限。
 
 ## 3. 核对 okACG 授权与关联
 
 - 投稿前用 `auth --media-type TYPE` 检查范围，TYPE 取实际媒体类型。新设备授权会显示自动续期许可，最长 30 天。若 next 包含 connect，追加 `--connect` 运行同一命令。把设备页和短码交给用户本人核对并保持进程运行。不要代点同意。授权账号不符或站点关闭投稿时停止写入。用户要求撤销时执行 `logout`。
-- 运行 `bindings WORK_ID [RELEASE_ID]` 在 okACG 复核 work.id 和 releases。指定 RELEASE_ID 读取该版载体，若 mediumsDeferred 为 true 需带上发行版 ID 重新查询。曲目使用 `tracks MEDIUM_ID`。核对 expressions 的 language 和 title。独立译本传 `run INPUT WORK_ID - --expression EXPRESSION_ID`，仅当发行关系确凿时将 `-` 换成发行 UUID。核对正式 UUID、品番、卷次和上下级关系，不按排名或文件顺序猜测。与 MF 不符时返回第 2 步复核。
+- 运行 `bindings WORK_ID [RELEASE_ID]` 在 okACG 复核 work.id 和 releases。指定 RELEASE_ID 读取该版载体，若 mediumsDeferred 为 true 需带上发行版 ID 重新查询。曲目使用 `tracks MEDIUM_ID`。独立销售的译本选择对应的正式发行。其他译本选被翻译的原发行，不依赖 MF Expression。核对上线时间，译本早于电子发行时不可绑定后者。漫展届次、页数和文件后缀不能证明扫描或正式电子发行。来源不明时省略文件来源，原发行不明则暂停投稿。核对正式 UUID、品番、卷次和上下级关系，不按排名或文件顺序猜测。与 MF 不符时返回第 2 步复核。
 - 根据用户指定的投稿范围选择下表参数。每次计划、投稿和重试都传入同一组参数。没有正式章节或单曲 ID 时不得猜测或擅自改投整版。
 
 | 目标 | 追加到 run 的参数 |
 | --- | --- |
 | 完整发行版 | 无 |
-| 第三方译本 | 发行位置填 `-`，追加 `--expression EXPRESSION_ID` |
+| 第三方译本 | 保留原发行 ID，追加 `--translated-to zh` 或实际语言代码，已知翻译组或机翻时加 `--translation-label 机翻`。来源参数 `--translation` 只描述画廊，不替代投稿语言 |
+| 漫画、小说文件来源 | 仅明确扫描件传 `--copy-source scan`，已证实的电子原档传 `--copy-source digital`，不确定时省略 |
 | 小说或漫画分卷 | `--volume 1` 或 `--volume "番外篇"`，纯数字会转为第 N 卷 |
-| 单碟、单载体 | `--medium MEDIUM_ID` |
-| 具体章节 | `--unit CONTENT_UNIT_ID`，已核实的卷名和载体可另填 `--volume` 和 `--medium` |
+| 具体章节 | `--unit CONTENT_UNIT_ID`，已核实的卷名可另填 `--volume` |
 | 具体曲目 | `--medium MEDIUM_ID --track TRACK_ID` |
 
 ## 4. 执行和交付
@@ -108,6 +108,6 @@ description: 从 ASMR.ONE 作品链接或 RJ 号、E-Hentai / ExHentai / nhentai
 ## 6. 维护已发布资产
 
 - `uploads WORK_ID` 查本人投稿。需要维护已发布资产时单独使用 `auth --manage --connect`，说明该权限包括全站永久删除，由管理员本人核对授权。普通投稿不请求维护范围。
-- `asset ID` 核对站点、投稿、文件与绑定。`refresh ID` 刷新 MF 资料，保留本地投稿标题。仅在需要改标题时加 `--title TEXT`。检查 bindingIssue，旧载体已删除时不要重投。
-- 用 `bindings WORK_ID [RELEASE_ID]` 核对表达、发行和载体。先执行 `rebind ID WORK_ID RELEASE_ID|- [--expression ID] [--medium ID] [--volume LABEL] [--unit ID | --track ID]` 比对计划。改绑会替换全部关联，须明确保留卷、章等信息。核实授权与目标后加 `--confirm`，回读相同资产 ID、文件和关联。中文机翻与官方简中译本即使同语言也不可混用。
+- `asset ID` 核对站点、投稿、文件与绑定。`refresh ID` 刷新 MF 资料，保留本地投稿标题。仅在需要改标题时加 `--title TEXT`。检查 bindingIssue，发行被合并或来源有误时先核对改绑。
+- 用 `bindings WORK_ID RELEASE_ID` 复核原始发行。运行 `rebind ID WORK_ID RELEASE_ID [--translated-to CODE] [--translation-label TEXT] [--copy-source scan|digital] [--volume LABEL] [--unit ID | --medium ID --track ID]` 对比计划。改绑会替换全部关联和本地翻译、来源信息，须完整传回需保留的字段。核实授权和目标后追加 `--confirm`，回读相同资产 ID、文件及关联。
 - 仅在用户明确要求永久删除指定已发布投稿时使用 `delete ID --confirm`。核对 deleted 和 storageClean，清理失败时告知管理员。不要用删除解决快照、改绑或查重问题。

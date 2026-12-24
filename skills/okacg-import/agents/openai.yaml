@@ -1,4 +1,4 @@
 interface:
   display_name: "okACG 自动投稿"
   short_description: "整理 ASMR.ONE、E/ExHentai、nhentai、Pawchive、DLsite 已购及本地原档，核准发行与译本后投稿，维护已发布资产"
-  default_prompt: "请用 $okacg-import 核对来源、下载与投稿权限，通过 MetaFusion 官方技能查重，按授权补全或创建条目。正式合入后按发行或语言表达投稿，来源站登录和费用由我确认。"
+  default_prompt: "请用 $okacg-import 核对来源、下载与投稿权限，通过 MetaFusion 官方技能查重，按授权补全或创建条目。正式合入后关联发行版，第三方译本关联原版并在 okACG 记录译文语言。文件来源有依据再标注，来源站登录和费用由我确认。"

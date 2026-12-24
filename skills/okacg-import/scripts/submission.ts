@@ -3,14 +3,18 @@ import { isAudioMedia, type Media } from "./manifest.ts";
 
 // The local agent chooses the destination. A source manifest cannot change it.
 type DestinationOptions = {
-  expression?: string;
+  "translated-to"?: string;
+  "translation-label"?: string;
+  "copy-source"?: string;
   medium?: string;
   volume?: string;
   unit?: string;
   track?: string;
 };
 export type Destination = {
-  expressionId?: string;
+  translationLanguage?: string;
+  translationLabel?: string;
+  copySource?: string;
   mediumId?: string;
   unitId?: string;
   unitKind?: "track" | "content_unit" | "volume";
@@ -21,7 +25,9 @@ export type Upload = {
   releaseId: string;
   mediaType: Media;
   status: string;
-  expressionId?: string;
+  translationLanguage?: string;
+  translationLabel?: string;
+  copySource?: string;
   mediumId?: string;
   unitId?: string;
   unitKind?: string;
@@ -50,8 +56,32 @@ function volumeLabel(value: string) {
 
 export function destination(opts: DestinationOptions): Destination {
   const target: Destination = {};
-  if (opts.expression !== undefined)
-    target.expressionId = entityId(opts.expression);
+  // A translated file belongs to its source release, regardless of the
+  // language and the presence of other translations in the catalog.
+  if (opts["translated-to"] !== undefined) {
+    const code = opts["translated-to"].trim().toLowerCase();
+    if (code.length > 48 || !/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/.test(code))
+      throw Error("译文语言代码无效");
+    target.translationLanguage = code;
+  }
+  if (opts["translation-label"] !== undefined) {
+    const label = opts["translation-label"].trim();
+    if (
+      !target.translationLanguage ||
+      !label ||
+      /[\r\n\0]/.test(label) ||
+      Array.from(label).length > 80
+    )
+      throw Error("翻译说明须同时指定 --translated-to，最多 80 字");
+    target.translationLabel = label;
+  }
+  if (opts["copy-source"] !== undefined) {
+    if (!["scan", "digital"].includes(opts["copy-source"]))
+      throw Error("原档来源仅支持 scan 或 digital");
+    target.copySource = opts["copy-source"];
+  }
+  if (opts.medium !== undefined && !opts.track)
+    throw Error("整版只需发行版 ID，单曲须同时指定 --track");
   if (opts.medium !== undefined) target.mediumId = entityId(opts.medium);
   if (opts.track !== undefined) {
     if (
@@ -82,6 +112,8 @@ export async function verifySelection(
   units: Named[],
   tracks: (medium: string) => Promise<Named[]>,
 ) {
+  if (target.copySource && type !== "manga" && type !== "novel")
+    throw Error("只有漫画和小说可以指定原档来源");
   if (target.unitLabel && type !== "manga" && type !== "novel")
     throw Error("只有小说和漫画可以指定卷号");
   const medium = mediums.find((m) => m.id === target.mediumId);
@@ -100,7 +132,9 @@ export async function verifySelection(
 // human-facing labels, which may vary across clients and languages.
 export function sameSelection(target: Destination, item: Destination | Upload) {
   return (
-    (item.expressionId || "") === (target.expressionId || "") &&
+    (item.translationLanguage || "") === (target.translationLanguage || "") &&
+    (item.translationLabel || "") === (target.translationLabel || "") &&
+    (item.copySource || "") === (target.copySource || "") &&
     (item.mediumId || "") === (target.mediumId || "") &&
     (item.unitId || "") === (target.unitId || "") &&
     (item.unitKind || "") === (target.unitKind || "") &&
