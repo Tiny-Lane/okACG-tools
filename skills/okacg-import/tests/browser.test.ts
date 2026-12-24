@@ -24,6 +24,8 @@ test(
     const purchase = siteLink(
       "https://www.dlsite.com/home/work/=/product_id/RJ00123456.html",
     ) as Purchase;
+    const ebook = siteLink("https://z-lib.bz/book/123/abc/test.html")!;
+    const pdf = Buffer.from("%PDF-1.4\nexample\n%%EOF");
     let challenge = false;
     const zip = new yazl.ZipFile();
     zip.addBuffer(Buffer.from("RIFFtestWAVE"), "01.wav", { compress: true });
@@ -61,6 +63,16 @@ test(
                 ? '<title>Just a moment...</title><form id="challenge-form"></form>'
                 : '<div id="info"><h1>Translation</h1><h2>Original</h2></div><div id="tags"><a class="tag" href="/artist/test/"><span class="name">Artist</span></a><div class="tag-container">Pages: <span class="name">2</span></div></div>',
             );
+          if (u.href === ebook.page)
+            return html('<h1>Example</h1><a href="/dl/123/file">PDF</a>');
+          if (u.pathname === "/dl/123/file")
+            return r.fulfill({
+              headers: {
+                "Content-Disposition": "attachment; filename=example.pdf",
+              },
+              contentType: "application/pdf",
+              body: pdf,
+            });
           if (u.pathname.endsWith("/userbuy"))
             return html('<a href="/file">Download</a>');
           if (u.pathname === "/file")
@@ -75,6 +87,11 @@ test(
         });
         const page = ctx.pages()[0];
         page.on("domcontentloaded", () => {
+          if (page.url() === ebook.page)
+            void page
+              .getByText("PDF", { exact: true })
+              .click()
+              .catch(() => {});
           if (page.url().endsWith("/userbuy"))
             void page
               .getByText("Download")
@@ -93,6 +110,11 @@ test(
     );
     challenge = true;
     await assert.rejects(inspectSite(book, { browser: true }), /Cloudflare/);
+    const downloaded = await prepareSite(ebook, {
+      output: dir,
+      siteDownload: true,
+    });
+    assert.deepEqual(await readFile(join(downloaded.dir, "original.pdf")), pdf);
     const purchaseResult = await prepareSite(purchase, {
       output: dir,
       mediaType: "voice",

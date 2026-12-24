@@ -102,6 +102,8 @@ function options(start: number) {
   const { values } = parseArgs({
     args: args.slice(start),
     options: {
+      "site-download": { type: "boolean" },
+      "ipfs-gateway": { type: "string" },
       origin: { type: "string", multiple: true },
       "local-root": { type: "string" },
       output: { type: "string" },
@@ -153,6 +155,17 @@ function options(start: number) {
   const paw = values.prepared ? undefined : pawLink(arg(0));
   if (!paw && values.file) throw Error("--file 仅适用于 Pawchive 帖子");
   const external = values.prepared ? undefined : siteLink(arg(0));
+  if (
+    values["ipfs-gateway"] !== undefined &&
+    external?.site !== "ipfs" &&
+    external?.site !== "zlibrary"
+  )
+    throw Error("--ipfs-gateway 仅用于 Z-Library 或 IPFS");
+  if (
+    values["site-download"] &&
+    (cmd === "inspect" || external?.site !== "zlibrary")
+  )
+    throw Error("--site-download 仅用于下载 Z-Library 书籍");
   if (values["save-metadata"] !== undefined && cmd !== "inspect")
     throw Error("仅 inspect 可保存画廊资料");
   if (
@@ -185,6 +198,8 @@ function options(start: number) {
     external,
     ref,
     gallery: {
+      siteDownload: values["site-download"],
+      ipfsGateway: values["ipfs-gateway"],
       expectTags: values["expect-tag"],
       translation: values.translation,
       metadata: values.metadata,
@@ -728,7 +743,7 @@ async function main() {
     case "run":
       return run();
     case "help":
-      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | Pawchive post URL [--file N]... [--rating all-ages|r18] [--media-type voice|audio|manga|novel|video] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | nhentai /g/ URL [--rating all-ages|r18] [inspect --save-metadata JSON | inspect --browser | --archive ZIP [--metadata JSON] [--translation NOTE] [--expect-tag TYPE=NAME]... [--title TITLE] [--pages N]] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media | --media-type TYPE | --manage] | uploads WORK_ID | asset ID | refresh ID [--title TEXT] | rebind ID WORK_ID RELEASE_ID [--translated-to CODE] [--translation-label TEXT] [--copy-source scan|digital] [--unit ID | --volume LABEL | --medium ID --track ID] [--title TEXT] [--confirm] | delete ID --confirm | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--translated-to CODE] [--translation-label TEXT] [--copy-source scan|digital] [--volume LABEL] [--unit ID | --medium ID --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
+      return "inspect INPUT | prepare INPUT [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] | z-lib.bz/book/ URL [--browser] [--site-download | --archive FILE] or ipfs://CID [--title TITLE] [--ipfs-gateway URL] [--media-type novel|manga] [--rating all-ages|r18] | Pawchive post URL [--file N]... [--rating all-ages|r18] [--media-type voice|audio|manga|novel|video] | DLsite product URL --media-type voice|audio|manga|novel|video [--keep-login | --archive FILE [--title TITLE]] | nhentai /g/ URL [--rating all-ages|r18] [inspect --save-metadata JSON | inspect --browser | --archive ZIP [--metadata JSON] [--translation NOTE] [--expect-tag TYPE=NAME]... [--title TITLE] [--pages N]] | Gallery INPUT: E-Hentai / ExHentai /g/ URL [--browser] [--keep-login] [--archive ZIP [--title TITLE --pages N]] | match [--public] work|release|agent TITLE [ALIAS ...] | auth [--connect] [--media | --media-type TYPE | --manage] | uploads WORK_ID | asset ID | refresh ID [--title TEXT] | rebind ID WORK_ID RELEASE_ID [--translated-to CODE] [--translation-label TEXT] [--copy-source scan|digital] [--unit ID | --volume LABEL | --medium ID --track ID] [--title TEXT] [--confirm] | delete ID --confirm | logout | bindings WORK_ID [RELEASE_ID] | tracks MEDIUM_ID | status ASSET_ID | cancel ASSET_ID --confirm | clean DIR | run INPUT WORK_ID RELEASE_ID [--translated-to CODE] [--translation-label TEXT] [--copy-source scan|digital] [--volume LABEL] [--unit ID | --medium ID --track ID] [--prepared] [--concurrency auto|1..24] [--output DIR | --workspace DIR | --temporary] [--origin HTTPS]... [--local-root DIR] [--submit]";
     default:
       throw Error("未知命令。编目请使用 metafusion-curator，投稿命令见 help。");
   }

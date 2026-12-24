@@ -1,3 +1,10 @@
+import {
+  ebookLink,
+  ebookIdentity,
+  inspectEbook,
+  prepareEbook,
+  type Ebook,
+} from "./zlibrary.ts";
 import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { assertWork, media, type Media, type SourceWork } from "./manifest.ts";
@@ -8,6 +15,8 @@ import { inspectBook, prepareBook } from "./nhentai.ts";
 import { inspectPurchase, preparePurchase } from "./dlsite.ts";
 
 export type SiteOptions = GalleryOptions & {
+  ipfsGateway?: string;
+  siteDownload?: boolean;
   expectTags?: string[];
   translation?: string;
   mediaType?: string;
@@ -22,10 +31,12 @@ export type Purchase = {
   number: string;
   page: string;
 };
-export type Site = Book | Purchase;
+export type Site = Book | Purchase | Ebook;
 
 // Keep bare RJ numbers assigned to ASMR.ONE. Never persist referral or signed query strings.
 export function siteLink(input: string): Site | undefined {
+  const ebook = ebookLink(input);
+  if (ebook) return ebook;
   if (!/^https?:/i.test(input)) return;
   const u = new URL(input);
   if (!["nhentai.net", "www.dlsite.com", "dlsite.com"].includes(u.hostname))
@@ -67,6 +78,8 @@ export function siteLink(input: string): Site | undefined {
   };
 }
 export function sourceIdentity(ref: Site, o: SiteOptions): SourceWork {
+  if (ref.site === "ipfs" || ref.site === "zlibrary")
+    return ebookIdentity(ref, o);
   const dl = ref.site === "dlsite";
   if (
     dl &&
@@ -117,6 +130,8 @@ export function sourceIdentity(ref: Site, o: SiteOptions): SourceWork {
 }
 
 export async function inspectSite(ref: Site, o: SiteOptions) {
+  if (ref.site === "ipfs" || ref.site === "zlibrary")
+    return inspectEbook(ref, o);
   const source = sourceIdentity(ref, o);
   return ref.site === "nhentai"
     ? inspectBook(ref, source, o)
@@ -137,6 +152,8 @@ export async function prepareSite(ref: Site, o: SiteOptions) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const scratch = await mkdtemp(join(root, ".prepare-" + source.id + "-"));
   try {
+    if (ref.site === "ipfs" || ref.site === "zlibrary")
+      return await prepareEbook(ref, o, scratch);
     return ref.site === "nhentai"
       ? await prepareBook(ref, source, o, scratch)
       : await preparePurchase(ref, source, o, scratch);
